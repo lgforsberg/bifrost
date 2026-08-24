@@ -10,6 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The marketing site no longer ships in this repository. The live page remains
   [bifrost-mail.com](https://bifrost-mail.com).
+- Internal task ledger (`TASKS.md`) removed. Remaining work is in
+  [GitHub Issues](https://github.com/lgforsberg/bifrost/issues).
 
 ## [1.25.1] - 2026-08-02
 

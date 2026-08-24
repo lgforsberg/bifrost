@@ -690,8 +690,9 @@ else, and no C dependencies.
 Note that `go-imap/v2` is pinned at a **beta** release. It is the only
 maintained IMAP v2 client for Go and the API has been stable in practice, but
 the version is deliberate rather than incidental: expect churn if you vendor
-it, and see [`TASKS.md`](TASKS.md) T-028 for moving off the beta once upstream
-tags a stable v2.
+it. Track moving off the beta in
+[#1](https://github.com/lgforsberg/bifrost/issues/1) once upstream tags a
+stable v2.
 
 ## Development
 
@@ -712,6 +713,7 @@ make install   # go install ./cmd/bifrost
 | [`AGENTS.md`](AGENTS.md) | Fast orientation and the invariants to preserve (for humans and AI agents) |
 | [`mail/README.md`](mail/README.md) | Full `mail` library API reference |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history |
+| [GitHub Issues](https://github.com/lgforsberg/bifrost/issues) | Open work |
 
 ## Scripting examples
 

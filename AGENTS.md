@@ -40,3 +40,6 @@ make fmt && make vet && make test && make build
 ```
 
 All four must pass before committing. `go mod tidy` should produce no diff.
+
+Open work lives in [GitHub Issues](https://github.com/lgforsberg/bifrost/issues),
+not in a file in this repository.
