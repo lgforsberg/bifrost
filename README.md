@@ -14,6 +14,9 @@ echo "On it." | bifrost reply 42
 
 Website: [bifrost-mail.com](https://bifrost-mail.com)
 
+[![CI](https://github.com/lgforsberg/bifrost/actions/workflows/ci.yml/badge.svg)](https://github.com/lgforsberg/bifrost/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/lgforsberg/bifrost.svg)](https://pkg.go.dev/github.com/lgforsberg/bifrost)
+
 ## Features
 
 - **IMAP** — folder management, envelope listing with pagination, message fetch, move/delete/flag, server-side `SEARCH`
@@ -713,6 +716,7 @@ make install   # go install ./cmd/bifrost
 | [`AGENTS.md`](AGENTS.md) | Fast orientation and the invariants to preserve (for humans and AI agents) |
 | [`mail/README.md`](mail/README.md) | Full `mail` library API reference |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history |
+| [`SECURITY.md`](SECURITY.md) | What counts as a vulnerability, and how to report one privately |
 | [GitHub Issues](https://github.com/lgforsberg/bifrost/issues) | Open work |
 
 ## Scripting examples

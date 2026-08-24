@@ -14,6 +14,7 @@ common extension points. For the mental model, read
 make build     # build ./bin/bifrost
 make test      # go test ./...
 make fmt       # gofmt -w .
+make fmt-check # report what fmt would rewrite, without rewriting it
 make vet       # go vet ./...
 make tidy      # go mod tidy
 ```
@@ -25,6 +26,11 @@ make fmt && make vet && make test && make build
 ```
 
 `go mod tidy` should produce no diff.
+
+CI runs the same four on every push and pull request, plus `go test -race` and
+the tidy check, so a pull request that skipped them fails rather than lands.
+Found a security bug instead? [`SECURITY.md`](SECURITY.md) has the private
+reporting channel; please do not open a public issue for it.
 
 ## Adding a CLI command
 

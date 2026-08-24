@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - run: make fmt-check
+      - run: make vet
+      - run: make test
+      - run: make build
+
+      - name: go test -race
+        run: go test -race ./...
+
+      - name: go mod tidy produces no diff
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum

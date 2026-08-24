@@ -13,6 +13,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Internal task ledger (`TASKS.md`) removed. Remaining work is in
   [GitHub Issues](https://github.com/lgforsberg/bifrost/issues).
 
+### Added
+
+- CI on every push and pull request: `fmt-check`, `vet`, `test`, `build`,
+  `go test -race`, and a `go mod tidy` diff check. `make fmt-check` reports what
+  `make fmt` would rewrite without touching the tree.
+- Tagged releases build binaries for Linux, macOS, and Windows on amd64 and
+  arm64, with checksums, via GoReleaser.
+- [`SECURITY.md`](SECURITY.md): scope, supported versions, and private
+  vulnerability reporting.
+
 ## [1.25.1] - 2026-08-02
 
 ### Fixed

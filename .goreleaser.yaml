@@ -1,0 +1,47 @@
+version: 2
+
+project_name: bifrost
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - main: ./cmd/bifrost
+    binary: bifrost
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    # `bifrost version` reads the module version and commit from the toolchain's
+    # VCS stamps, so there is no variable for the usual -X injection to write to.
+    ldflags:
+      - -s -w
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - README.md
+      - LICENSE
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+
+release:
+  footer: |
+    Full notes for this version are in
+    [CHANGELOG.md](https://github.com/lgforsberg/bifrost/blob/main/CHANGELOG.md).
+
+    Go users can skip the archives: `go install github.com/lgforsberg/bifrost/cmd/bifrost@{{ .Tag }}`

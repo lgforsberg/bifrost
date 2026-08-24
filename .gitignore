@@ -9,6 +9,9 @@
 coverage.out
 coverage.html
 
+# GoReleaser output
+dist/
+
 # Local config & secrets (never commit real credentials)
 config.json
 *.pass
