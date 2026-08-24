@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The marketing site no longer ships in this repository. The live page remains
+  [bifrost-mail.com](https://bifrost-mail.com).
+
 ## [1.25.1] - 2026-08-02
 
 ### Fixed

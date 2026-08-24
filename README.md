@@ -12,6 +12,8 @@ bifrost --json search --unread | jq '.[].subject'
 echo "On it." | bifrost reply 42
 ```
 
+Website: [bifrost-mail.com](https://bifrost-mail.com)
+
 ## Features
 
 - **IMAP** — folder management, envelope listing with pagination, message fetch, move/delete/flag, server-side `SEARCH`
