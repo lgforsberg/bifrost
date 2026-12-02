@@ -159,7 +159,8 @@ func draftSave(g *cmdutil.GlobalFlags, args []string) error {
 // the new draft gets a new UID.
 //
 // It takes the same flags as `save` and replaces the draft wholesale: what is
-// not given is not carried over. Merging would need a rule for every field
+// not given is not carried over, except the reply headers that keep the draft
+// in its conversation. Merging content would need a rule for every field
 // about what an absent flag means, and "the draft is what I just described" is
 // the one an agent revising its own text already has the material for.
 func draftUpdate(g *cmdutil.GlobalFlags, args []string) error {
@@ -192,18 +193,20 @@ func draftUpdate(g *cmdutil.GlobalFlags, args []string) error {
 
 	folder := draftsFolderFor(g, client)
 
-	// Reading the old draft's flags settles two things before anything is
-	// written: that there is a draft at that UID to replace, and whether it
-	// was waiting on approval.
-	oldFlags, err := client.FetchFlags(g.Ctx, folder, old)
+	// Read with peek so revising a reply preserves its conversation without
+	// marking the old draft as read.
+	previous, err := client.FetchMessage(g.Ctx, folder, old, true)
 	if err != nil {
 		return err
 	}
 
+	opts.InReplyTo = previous.InReplyTo
+	opts.References = previous.References
+
 	// A revision of a draft that was awaiting approval is still awaiting it.
 	// Dropping the keyword here would let a revision walk out of the queue
 	// that the original was put in.
-	pending := *content.approval || mail.HasKeyword(oldFlags, mail.KeywordPendingApproval)
+	pending := *content.approval || mail.HasKeyword(previous.Flags, mail.KeywordPendingApproval)
 
 	var keywords []string
 	if pending {

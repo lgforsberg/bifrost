@@ -443,13 +443,26 @@ JSON output: `{"status": "sent", "messageId": "uuid@your-domain.example"}`. The 
 #### `reply` — Reply to a message
 
 ```
-bifrost reply [--folder FOLDER] [--all] [--from ADDR] [--no-quote] [--no-save]
+bifrost reply [--folder FOLDER] [--all] [--from ADDR] [--no-quote] [--no-save | --draft]
               [--body TEXT | --body-file PATH] [--body-html TEXT | --body-html-file PATH] <uid>
 ```
 
 Automatically sets `In-Reply-To`/`References`. Quotes the original by default (`quoteReplies`). `--all` replies to all recipients, never addressing the same person twice or copying your own account.
 
 Replies go to the original's `Reply-To` when it has one, falling back to `From`. That is what puts a reply to a mailing list back on the list rather than in the poster's personal mailbox.
+
+Use `--draft` to save the reply in Drafts without sending or connecting to SMTP.
+It uses the same recipients, quoting and `In-Reply-To`/`References` headers as
+an immediate reply, including the original's existing reference chain. The
+result is `{"status": "saved", "uid": 44}` in JSON mode. `--draft` and
+`--no-save` cannot be combined.
+
+```bash
+bifrost --json reply --draft --body-file reply.txt 42
+# Edit the returned draft UID, then send it when ready:
+bifrost draft send 44
+```
+
 
 #### `forward` — Forward a message
 
@@ -549,7 +562,7 @@ uid=$(bifrost --json draft update --to bob@example.com --subject "Q3" --body "Po
 
 IMAP cannot alter a stored message, so this appends the revision and deletes what it replaced. The draft therefore gets a **new UID**, which the result reports alongside the old one as `{"status": "updated", "uid": 44, "previousUid": 43}`. Loop on the returned UID, as above, rather than reusing the original.
 
-The replacement is wholesale: what you do not pass is not carried over from the old draft. A draft awaiting approval stays that way, so a revision cannot walk out of the queue the original was put in.
+The replacement content is wholesale: what you do not pass is not carried over from the old draft. The original `In-Reply-To` and `References` headers are preserved so editing a reply draft keeps it in its conversation. A draft awaiting approval stays that way, so a revision cannot walk out of the queue the original was put in.
 
 If the revision saves but the old draft cannot be removed, you get both, reported in `warnings` with the status still `updated`. Retrying would append a third copy, so it is not treated as a failure.
 

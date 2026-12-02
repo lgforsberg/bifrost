@@ -15,6 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `reply --draft` saves a threaded reply in Drafts without sending, using the
+  original message's recipients, quoting and reference chain. `draft update`
+  preserves reply headers when replacing a draft.
+
 - CI on every push and pull request: `fmt-check`, `vet`, `test`, `build`,
   `go test -race`, and a `go mod tidy` diff check. `make fmt-check` reports what
   `make fmt` would rewrite without touching the tree.

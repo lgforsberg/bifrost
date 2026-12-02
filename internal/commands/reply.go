@@ -6,6 +6,7 @@ import (
 
 	"github.com/lgforsberg/bifrost/internal/cmdutil"
 	"github.com/lgforsberg/bifrost/internal/helpers"
+	"github.com/lgforsberg/bifrost/internal/output"
 	"github.com/lgforsberg/bifrost/mail"
 )
 
@@ -15,11 +16,16 @@ func Reply(g *cmdutil.GlobalFlags, args []string) error {
 	bodies := helpers.RegisterBodyFlags(fs, "reply body")
 	all := fs.Bool("all", false, "reply to all recipients")
 	noQuote := fs.Bool("no-quote", false, "don't quote original message")
+	draft := fs.Bool("draft", false, "save a reply draft instead of sending")
 	noSave := fs.Bool("no-save", false, "don't save to Sent")
 	folder := fs.String("folder", "INBOX", "folder containing the message")
-	args = helpers.ReorderArgs(args, map[string]bool{"all": true, "no-quote": true, "no-save": true})
+	args = helpers.ReorderArgs(args, map[string]bool{"all": true, "no-quote": true, "no-save": true, "draft": true})
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("usage: %w", err)
+	}
+
+	if *draft && *noSave {
+		return fmt.Errorf("usage: --draft and --no-save cannot be combined")
 	}
 
 	if fs.NArg() < 1 {
@@ -63,6 +69,17 @@ func Reply(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	if *fromAddr != "" {
 		opts.From.Address = *fromAddr
+	}
+	if *draft {
+		uid, err := mail.SaveDraft(g.Ctx, client, opts)
+		if err != nil {
+			return err
+		}
+		if g.JSON {
+			return output.PrintJSON(g.Out(), map[string]any{"status": "saved", "uid": uid})
+		}
+		fmt.Fprintln(g.Out(), "Reply draft saved.")
+		return nil
 	}
 	saveToSent := g.Config.Defaults.SaveToSent && !*noSave
 	res, err := mail.Send(g.Ctx, *acct, client, opts, saveToSent, g.Logger)
