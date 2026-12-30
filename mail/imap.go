@@ -1222,3 +1222,13 @@ func isNoSuchMailbox(err error) bool {
 func mentionsAlreadyExists(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "already exists")
 }
+
+// sameFolder reports whether two names are the same mailbox. Mailbox names
+// are case-sensitive, with the one exception the protocol makes: INBOX in any
+// case is the inbox.
+func sameFolder(a, b string) bool {
+	if strings.EqualFold(a, "INBOX") && strings.EqualFold(b, "INBOX") {
+		return true
+	}
+	return a == b
+}

@@ -275,3 +275,62 @@ func TestSaveDraft_FindsItsUIDWhenTheServerDoesNotSay(t *testing.T) {
 		t.Errorf("UID %d is %q, want the draft just saved", uid, msg.Subject)
 	}
 }
+
+// IMAP folder names are case-sensitive, INBOX aside. A folder the owner
+// happens to have called "trash" is not the server's "Trash", and deleting
+// from it means moving to Trash like from anywhere else, not expunging.
+func TestTrashMessages_AFolderThatOnlyLooksLikeTrashIsNotTrash(t *testing.T) {
+	trace := &commandTrace{}
+	client, _ := newTestIMAPClientWithHooks(t, AccountConfig{}, testimap.Hooks{
+		Listing: []imap.ListData{
+			{Mailbox: "INBOX", Delim: '/'},
+			{Mailbox: "Trash", Delim: '/', Attrs: []imap.MailboxAttr{imap.MailboxAttrTrash}},
+			{Mailbox: "trash", Delim: '/'},
+		},
+		Trace: trace.record,
+	})
+	ctx := context.Background()
+	for _, name := range []string{"Trash", "trash"} {
+		if err := client.CreateFolder(ctx, name); err != nil {
+			t.Fatalf("creating %s: %v", name, err)
+		}
+	}
+	uid := appendTestMessage(t, client, "trash", "Recoverable")
+
+	movedTo, err := TrashMessages(ctx, client, "trash", []uint32{uid})
+	if err != nil {
+		t.Fatalf("TrashMessages: %v", err)
+	}
+	if movedTo != "Trash" {
+		t.Errorf("movedTo = %q, want Trash", movedTo)
+	}
+	if got := trace.seen(); !slices.Equal(got, []string{"MOVE"}) {
+		t.Errorf("the server was sent %v, want only MOVE", got)
+	}
+
+	envelopes, err := client.ListEnvelopes(ctx, "Trash", 10, 0)
+	if err != nil {
+		t.Fatalf("listing Trash: %v", err)
+	}
+	if got := subjectsOf(envelopes); !slices.Equal(got, []string{"Recoverable"}) {
+		t.Errorf("Trash holds %v, want the message that was deleted", got)
+	}
+}
+
+func TestSameFolder(t *testing.T) {
+	for _, tt := range []struct {
+		a, b string
+		want bool
+	}{
+		{"Trash", "Trash", true},
+		{"Trash", "trash", false},
+		{"INBOX", "inbox", true},
+		{"Inbox", "INBOX", true},
+		{"INBOX/Trash", "inbox/Trash", false},
+		{"", "", true},
+	} {
+		if got := sameFolder(tt.a, tt.b); got != tt.want {
+			t.Errorf("sameFolder(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
+		}
+	}
+}

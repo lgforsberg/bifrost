@@ -194,7 +194,9 @@ func TrashMessages(ctx context.Context, imap *IMAPClient, folder string, uids []
 		return "", err
 	}
 
-	if strings.EqualFold(folder, trash) {
+	// Compared exactly: "trash" beside the server's "Trash" is an ordinary
+	// folder, and what is deleted from it should still be recoverable.
+	if sameFolder(folder, trash) {
 		return "", imap.DeleteMessages(ctx, folder, uids)
 	}
 	return trash, imap.MoveMessages(ctx, uids, folder, trash)
