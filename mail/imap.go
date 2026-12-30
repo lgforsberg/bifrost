@@ -307,14 +307,28 @@ func (c *IMAPClient) fetchSource(ctx context.Context, folder string, uid uint32,
 	return body, imapEnvelopeToEnvelope(msg, folder), nil
 }
 
+// DeleteMessages removes messages for good: it marks them \Deleted and
+// expunges exactly those UIDs. That takes UID EXPUNGE (UIDPLUS, or IMAP4rev2).
+// A server without it is refused before anything is marked, because the only
+// other way to finish is a plain EXPUNGE, which would also remove whatever
+// else in the folder happens to be marked, and stopping half way would leave
+// these messages armed for the next client that expunges.
 func (c *IMAPClient) DeleteMessages(ctx context.Context, folder string, uids []uint32) error {
 	c.logger.Debug("deleting messages", "folder", folder, "uids", uids)
+
+	if !c.client.Caps().Has(imap.CapUIDPlus) {
+		return fmt.Errorf("deleting single messages from %s needs UID EXPUNGE, which this server does not offer: %w", folder, ErrUnsupported)
+	}
 
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return fmt.Errorf("SELECT %s: %w", folder, err)
 	}
+	return c.expungeUIDs(toUIDSet(uids))
+}
 
-	uidSet := toUIDSet(uids)
+// expungeUIDs marks the given messages of the selected folder \Deleted and
+// expunges them and nothing else. The caller has checked for UID EXPUNGE.
+func (c *IMAPClient) expungeUIDs(uidSet imap.UIDSet) error {
 	storeFlags := &imap.StoreFlags{
 		Op:     imap.StoreFlagsAdd,
 		Flags:  []imap.Flag{imap.FlagDeleted},
@@ -337,16 +351,46 @@ func (c *IMAPClient) DeleteMessage(ctx context.Context, folder string, uid uint3
 	return c.DeleteMessages(ctx, folder, []uint32{uid})
 }
 
+// MoveMessages moves messages from one folder to another. A server with MOVE
+// does it in one atomic command. One without gets the three steps MOVE stands
+// for, each waited on before the next is sent: copy, and only once the copy
+// is known to have worked, mark the originals \Deleted and expunge exactly
+// those. So a destination that is missing or full fails the move with the
+// originals untouched.
+//
+// The last step takes UID EXPUNGE. A server with neither that nor MOVE is
+// refused before anything is sent, with ErrUnsupported: finishing there would
+// mean a plain EXPUNGE, which removes every message in the folder that anyone
+// has marked \Deleted.
 func (c *IMAPClient) MoveMessages(ctx context.Context, uids []uint32, from, to string) error {
 	c.logger.Debug("moving messages", "from", from, "to", to, "uids", uids)
+
+	caps := c.client.Caps()
+	hasMove := caps.Has(imap.CapMove)
+	if !hasMove && !caps.Has(imap.CapUIDPlus) {
+		return fmt.Errorf("moving messages out of %s needs MOVE or UID EXPUNGE, and this server offers neither: %w", from, ErrUnsupported)
+	}
 
 	if _, err := c.client.Select(from, nil).Wait(); err != nil {
 		return fmt.Errorf("SELECT %s: %w", from, err)
 	}
 
 	uidSet := toUIDSet(uids)
-	if _, err := c.client.Move(uidSet, to).Wait(); err != nil {
-		return fmt.Errorf("MOVE to %s: %w", to, err)
+	if hasMove {
+		if _, err := c.client.Move(uidSet, to).Wait(); err != nil {
+			return fmt.Errorf("MOVE to %s: %w", to, err)
+		}
+		return nil
+	}
+
+	// imapclient.Client.Move has a fallback of its own for this case, but it
+	// writes COPY, STORE and EXPUNGE to the wire before reading the answer to
+	// the first, so it is not used.
+	if _, err := c.client.Copy(uidSet, to).Wait(); err != nil {
+		return fmt.Errorf("COPY to %s: %w", to, err)
+	}
+	if err := c.expungeUIDs(uidSet); err != nil {
+		return fmt.Errorf("messages were copied to %s, but the originals are still in %s: %w", to, from, err)
 	}
 	return nil
 }

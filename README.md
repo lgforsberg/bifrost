@@ -232,6 +232,7 @@ Without `--json`, errors print to stderr as `error: <message>`.
 | `CONNECTION_FAILED` | Could not connect to server |
 | `SEND_REJECTED` | SMTP server rejected the message |
 | `PENDING_APPROVAL` | Draft is still tagged `$PendingApproval` |
+| `UNSUPPORTED` | The server lacks an extension the operation needs to be safe; nothing was changed |
 | `CONFIG_ERROR` | Invalid or missing configuration |
 | `USAGE_ERROR` | Bad command-line usage (exit code 2) |
 | `INTERRUPTED` | Aborted by SIGINT before completing |
@@ -480,6 +481,8 @@ All are batch operations. JSON output reports `uids` acted on and `skippedUids` 
 ```
 
 `delete` moves messages to Trash, where they can be recovered until the trash is emptied. `--permanent` expunges them instead, which cannot be undone. Deleting from Trash itself expunges, since there is nowhere further to move to. The JSON result reports `permanent` and, when the messages were moved, `movedTo`.
+
+A move that the server refuses, to a folder that is missing or full for instance, leaves the messages where they were. On a server without the MOVE extension Bifrost copies first and removes the originals only once the copy has succeeded. Removing single messages needs UID EXPUNGE (the UIDPLUS extension, or IMAP4rev2); a server with neither that nor MOVE cannot move or permanently delete safely, and `delete`, `archive` and `move` stop with the `UNSUPPORTED` error code before changing anything.
 
 `archive` moves messages to whichever folder the server advertises as `\Archive`, so it follows a renamed or localized archive folder. If the server advertises none, it falls back to a folder named `Archive` or `Archives`, creating `Archive` if neither exists.
 

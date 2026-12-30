@@ -62,6 +62,11 @@ func TestClassifyError(t *testing.T) {
 			wantCode: "CONFIG_ERROR",
 			wantExit: 2,
 		},
+		"unsupported by the server": {
+			err:      fmt.Errorf("moving: %w", mail.ErrUnsupported),
+			wantCode: "UNSUPPORTED",
+			wantExit: 1,
+		},
 		"usage exits 2": {
 			err:      errors.New("usage: read <uid>"),
 			wantCode: "USAGE_ERROR",

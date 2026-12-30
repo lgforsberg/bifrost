@@ -196,6 +196,7 @@ var ErrAuthFailed       // IMAP/SMTP authentication failed
 var ErrConnectionFailed // could not connect to server
 var ErrSendRejected     // SMTP server rejected the message
 var ErrInvalidConfig    // invalid or missing configuration
+var ErrUnsupported      // the server cannot do this safely; nothing was changed
 ```
 
 Use `errors.Is(err, mail.ErrNotFound)` for matching.
@@ -290,6 +291,8 @@ func (c *IMAPClient) ListEnvelopePage(ctx context.Context, folder string, limit,
 func (c *IMAPClient) SearchPage(ctx context.Context, folder string, criteria SearchCriteria) (EnvelopePage, error)
 func (c *IMAPClient) SearchFoldersPage(ctx context.Context, folders []string, criteria SearchCriteria) (EnvelopePage, error)
 ```
+
+`MoveMessages` uses the server's MOVE. Where there is none it copies, waits for the copy to succeed, and only then marks the originals `\Deleted` and expunges exactly those UIDs, so a failed copy leaves the source untouched. That last step, like `DeleteMessages`, needs UID EXPUNGE (UIDPLUS or IMAP4rev2). A server without it gets `ErrUnsupported` before anything is sent, since the alternative is a plain EXPUNGE that removes every message in the folder marked `\Deleted` by anyone.
 
 `AppendMessage` returns the server-assigned UID (via UIDPLUS). `CheckUIDsExist` returns the subset of UIDs that exist in the folder.
 

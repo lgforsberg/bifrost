@@ -389,6 +389,8 @@ func classifyError(g *cmdutil.GlobalFlags, err error) (code string, exitCode int
 		code = "SEND_REJECTED"
 	case errors.Is(err, mail.ErrPendingApproval):
 		code = "PENDING_APPROVAL"
+	case errors.Is(err, mail.ErrUnsupported):
+		code = "UNSUPPORTED"
 	case errors.Is(err, mail.ErrInvalidConfig):
 		code = "CONFIG_ERROR"
 		exitCode = 2

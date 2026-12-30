@@ -14,8 +14,8 @@ import (
 	"slices"
 )
 
-// Hooks make the memory server do two things it has no way to express on its
-// own, both of which real servers do.
+// Hooks make the memory server do things it has no way to express on its
+// own, all of which real servers do.
 type Hooks struct {
 	// Listing replaces what LIST reports. imapmemserver never sets
 	// special-use attributes, so this is the only way to hand a client a
@@ -27,6 +27,30 @@ type Hooks struct {
 	// delete from behaves. Only that flag is refused, so appending and
 	// reading still work.
 	RefuseDelete bool
+
+	// Caps replaces the capabilities the server announces, for standing in
+	// for a server without MOVE or UIDPLUS. Nil keeps IMAP4rev1 and
+	// IMAP4rev2, and IMAP4rev2 implies both. A command whose extension is
+	// not announced is refused, as such a server would.
+	Caps imap.CapSet
+
+	// RefuseCopy fails COPY and MOVE the way a full or missing destination
+	// does.
+	RefuseCopy bool
+
+	// OmitAppendUID makes APPEND succeed without saying which UID the
+	// message got, which is what a server without UIDPLUS does.
+	OmitAppendUID bool
+
+	// AppendLimit, when not zero, is the largest message APPEND accepts. A
+	// larger one is refused before the server asks for its bytes.
+	AppendLimit uint32
+
+	// Trace, when set, is told the name of each command that can change or
+	// remove mail as the session receives it: "COPY", "MOVE", "STORE
+	// \Deleted", "EXPUNGE" or "UID EXPUNGE". It runs on the server's
+	// goroutine.
+	Trace func(command string)
 }
 
 // Server is a running IMAP server and the user account on it.
@@ -47,6 +71,12 @@ func Start(t *testing.T, username, password string, hooks Hooks) *Server {
 		t.Fatalf("creating INBOX: %v", err)
 	}
 
+	caps := hooks.Caps
+	if caps == nil {
+		caps = imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIMAP4rev2: {}}
+	}
+	hooks.Caps = caps
+
 	srv := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
 			return &hookedSession{
@@ -54,7 +84,7 @@ func Start(t *testing.T, username, password string, hooks Hooks) *Server {
 				hooks:       hooks,
 			}, nil, nil
 		},
-		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIMAP4rev2: {}},
+		Caps:         caps,
 		InsecureAuth: true,
 	})
 
@@ -78,8 +108,8 @@ func Start(t *testing.T, username, password string, hooks Hooks) *Server {
 }
 
 // hookedSession is the embedding imapmemserver documents: everything is
-// promoted from UserSession, including MOVE, and the hooks override two
-// commands.
+// promoted from UserSession, including MOVE, and the hooks override the
+// commands they are about.
 type hookedSession struct {
 	*imapmemserver.UserSession
 	hooks Hooks
@@ -99,7 +129,71 @@ func (s *hookedSession) List(w *imapserver.ListWriter, ref string, patterns []st
 	return nil
 }
 
+func (s *hookedSession) trace(command string) {
+	if s.hooks.Trace != nil {
+		s.hooks.Trace(command)
+	}
+}
+
+func unsupported(command string) error {
+	return &imap.Error{
+		Type: imap.StatusResponseTypeBad,
+		Text: command + " is not supported",
+	}
+}
+
+func (s *hookedSession) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, error) {
+	s.trace("COPY")
+	if s.hooks.RefuseCopy {
+		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Text: "Quota exceeded"}
+	}
+	return s.UserSession.Copy(numSet, dest)
+}
+
+func (s *hookedSession) Move(w *imapserver.MoveWriter, numSet imap.NumSet, dest string) error {
+	s.trace("MOVE")
+	if !s.hooks.Caps.Has(imap.CapMove) {
+		return unsupported("MOVE")
+	}
+	if s.hooks.RefuseCopy {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "Quota exceeded"}
+	}
+	return s.UserSession.Move(w, numSet, dest)
+}
+
+func (s *hookedSession) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error {
+	if uids == nil {
+		s.trace("EXPUNGE")
+		return s.UserSession.Expunge(w, uids)
+	}
+	s.trace("UID EXPUNGE")
+	if !s.hooks.Caps.Has(imap.CapUIDPlus) {
+		return unsupported("UID EXPUNGE")
+	}
+	return s.UserSession.Expunge(w, uids)
+}
+
+func (s *hookedSession) Append(mailbox string, r imap.LiteralReader, options *imap.AppendOptions) (*imap.AppendData, error) {
+	data, err := s.UserSession.Append(mailbox, r, options)
+	if err == nil && s.hooks.OmitAppendUID {
+		return nil, nil
+	}
+	return data, err
+}
+
+// AppendLimit makes the session an imapserver.SessionAppendLimit. Without the
+// hook it is the server's own default.
+func (s *hookedSession) AppendLimit() uint32 {
+	if s.hooks.AppendLimit != 0 {
+		return s.hooks.AppendLimit
+	}
+	return 100 * 1024 * 1024
+}
+
 func (s *hookedSession) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *imap.StoreFlags, options *imap.StoreOptions) error {
+	if flags != nil && slices.Contains(flags.Flags, imap.FlagDeleted) {
+		s.trace("STORE \\Deleted")
+	}
 	if s.hooks.RefuseDelete && flags != nil && slices.Contains(flags.Flags, imap.FlagDeleted) {
 		return &imap.Error{
 			Type: imap.StatusResponseTypeNo,
