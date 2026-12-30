@@ -307,6 +307,8 @@ By default `read` marks the message seen. Use `--peek` (or `peekOnRead: true`) t
 
 Attachment bytes are left out of the JSON unless you ask for them: base64 makes a single PDF larger than the message carrying it. Each attachment's `filename`, `contentType` and `size` are always reported, so you can see what is there and then use `--save-attachments` to write the files, or `--with-attachment-data` to inline them. (`--no-attachments` still works and is now redundant.)
 
+Every part of the message that is not its text is listed as an attachment: files, pictures shown in the text, invitations. A picture the HTML refers to has `"inline": true` and its `contentId`, the name the HTML uses for it after `cid:`. A part the sender gave no filename is listed under one made from its position and type, such as `part-3.ics`.
+
 `--save-attachments` reduces each sender-supplied filename to a bare file name, so an attachment can never be written outside the given directory. Nothing already in the directory is written to: each file is created new, and a name that is taken, by another attachment of the same message or by anything that was there before, gets a numeric suffix (`report.pdf`, `report-1.pdf`). A link in the directory is never followed. Files are written mode 0600 into a directory created 0700.
 
 Because the name on disk can differ from the one in the message, the JSON result gains a `savedAttachments` array, one `{"filename": "report.pdf", "path": "DIR/report-1.pdf"}` per file in the order of `attachments`. Table mode prints a `Saved:` line for each.

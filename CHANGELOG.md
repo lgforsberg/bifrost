@@ -6,6 +6,92 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.27.0] - 2026-12-30
+
+A release about sending what was written and holding what was meant to wait.
+Library callers should read the Changed section: `SendDraft` refuses drafts it
+used to send, and `ParseMessage` returns parts it used to drop.
+
+### Fixed
+
+- Reading a message keeps every part of it. Pictures placed in the text, a
+  signature or footer in a part of its own, invitations, and parts with no
+  filename were dropped without a warning, so a draft written in another mail
+  client lost them when sent from here, and the draft itself was then removed.
+- `draft send` does not send a draft it could not read in full. It stops with
+  the new `DRAFT_INCOMPLETE` error code before anything is delivered, and the
+  draft stays where it was.
+- `draft save --approval` and `draft update` confirm that the server kept the
+  `$PendingApproval` keyword. A server that does not store new keywords
+  accepts the message without it, and the draft was reported as
+  `pending_approval` while nothing held it back. That is now the
+  `KEYWORD_NOT_STORED` error code, the unmarked draft is removed again, and
+  `draft update` leaves the draft it was revising in place.
+- The draft commands stop when the server cannot say which folder holds the
+  drafts. After a failed `LIST` they carried on with a folder named `Drafts`,
+  which on an account whose drafts folder has another name can be an
+  unrelated folder with other messages under the same UIDs. `draft send`
+  also looked the folder up twice, once for the approval check and once to
+  send. The folder is now found once, and the same holds for where
+  `draft save`, `delete` and `archive` file their mail.
+- A `reply` or `forward` written with `--body-html` alone carries the answer
+  in its plain-text part too. That part held the quoted original and nothing
+  else.
+- The HTML part of a `reply` or `forward` quotes the original as text. It
+  passed the original's own markup on, minus only the script and style blocks
+  a pattern could recognise, so remote pictures, forms and event handlers
+  went out in the reply.
+- `--to`, `--cc`, `--bcc` and `--from` are parsed. `"Bob <bob@example.com>"`
+  and `"a@example.com, b@example.com"` were each taken as one malformed
+  address, which failed at the server or, in a draft, was saved as a header
+  naming nobody.
+
+### Added
+
+- `mail.Attachment` has `ContentID` and `Inline`, in JSON as `contentId` and
+  `inline`. A picture the HTML refers to as `cid:…` can be told from a file.
+- `ComposeMessage` writes an inline attachment that the HTML refers to into a
+  `multipart/related` section beside the text.
+- `mail.ErrDraftIncomplete` and `mail.ErrKeywordNotStored`, with the error
+  codes `DRAFT_INCOMPLETE` and `KEYWORD_NOT_STORED`.
+- `mail.SendDraftOptions` has `Force`, to send a draft that is marked as
+  awaiting approval, and `Folder`, to send from a folder the caller has
+  already looked the draft up in.
+- `(*mail.IMAPClient).DraftsFolder` names the drafts folder, with a failed
+  lookup returned as an error.
+- `mail.BuildReplyHTML` and `mail.BuildForwardHTML` build a reply or forward
+  from both versions of the answer.
+- Recipient flags accept a display name and comma-separated lists. A name
+  given with `--from` replaces the account's display name.
+
+### Changed
+
+- `mail.SendDraft` refuses a draft marked `$PendingApproval` with
+  `ErrPendingApproval`. Only the command line did before. A caller that sends
+  because approval was given either removes the keyword first or uses
+  `SendDraftWithOptions` with `Force`.
+- `mail.SendDraft` and `mail.SendDraftWithOptions` refuse a draft that
+  `ParseMessage` reported warnings for, with `ErrDraftIncomplete`.
+- `mail.SaveDraft` given keywords reads the saved draft's flags back, and
+  fails with `ErrKeywordNotStored` if they are not all there. It also fails
+  where the draft was saved but could not be found again to check, a case
+  that otherwise still returns UID 0 with no error.
+- `mail.ParseMessage` returns more attachments than before: inline pictures,
+  invitations and unnamed parts, the last under a name made from their
+  position and type such as `part-3.ics`. Text parts after the first are
+  joined onto `TextBody` and `HTMLBody`. `read --save-attachments` saves the
+  additional parts too.
+- `mail.SaveDraft`, `mail.TrashMessages` and `mail.Archive` return an error
+  when the folder lookup fails, where they used to create and use a folder
+  with the conventional name.
+- `mail.QuoteBodyHTML` returns the original as escaped text in a `<pre>`,
+  whatever the original was written in.
+- A value for `--to`, `--cc`, `--bcc` or `--from` that is not an address is a
+  `USAGE_ERROR` with exit code 2, before anything is sent or saved.
+- The README says plainly that `$PendingApproval` is a workflow marker and
+  not a security boundary: whoever can save a draft can also approve it,
+  force it, or send the same text another way.
+
 ## [1.26.0] - 2026-12-30
 
 A data-safety release. Most of it closes ways a command could remove, replace
@@ -676,7 +762,8 @@ Initial public release of Bifrost as a standalone repository.
 - Documentation: `README.md`, `mail/README.md`, `docs/ARCHITECTURE.md`,
   `CONTRIBUTING.md`, and `AGENTS.md`.
 
-[Unreleased]: https://github.com/lgforsberg/bifrost/compare/v1.26.0...HEAD
+[Unreleased]: https://github.com/lgforsberg/bifrost/compare/v1.27.0...HEAD
+[1.27.0]: https://github.com/lgforsberg/bifrost/compare/v1.26.0...v1.27.0
 [1.26.0]: https://github.com/lgforsberg/bifrost/compare/v1.25.1...v1.26.0
 [1.25.1]: https://github.com/lgforsberg/bifrost/compare/v1.25.0...v1.25.1
 [1.25.0]: https://github.com/lgforsberg/bifrost/compare/v1.24.1...v1.25.0
