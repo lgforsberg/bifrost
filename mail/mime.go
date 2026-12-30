@@ -9,6 +9,7 @@ import (
 	"mime"
 	"path/filepath"
 	"strings"
+	"time"
 
 	message "github.com/emersion/go-message"
 
@@ -504,6 +505,20 @@ func referencesFrom(headerBlock []byte) []string {
 		return nil
 	}
 	return refs
+}
+
+// dateFrom reads the Date header out of a fetched header block, as the zero
+// time when there is none or it cannot be read.
+func dateFrom(headerBlock []byte) time.Time {
+	e, err := message.Read(bytes.NewReader(headerBlock))
+	if e == nil || err != nil {
+		return time.Time{}
+	}
+	date, err := mail.NewReader(e).Header.Date()
+	if err != nil {
+		return time.Time{}
+	}
+	return date
 }
 
 // contentTypeFromFilename returns a MIME type based on file extension.

@@ -676,8 +676,9 @@ func (c *IMAPClient) Search(ctx context.Context, folder string, criteria SearchC
 }
 
 // SearchFoldersPage runs the same search over several folders and merges the
-// results into one page, newest last, as a single-folder search returns them.
-// Total counts every match across every folder, before the limit.
+// results into one page, newest first by date, the order a single-folder
+// search returns them in. Total counts every match across every folder,
+// before the limit.
 //
 // Each result carries the folder it came from, which is not decoration: a UID
 // only means something inside one mailbox, so a merged result cannot be acted
@@ -685,9 +686,8 @@ func (c *IMAPClient) Search(ctx context.Context, folder string, criteria SearchC
 //
 // The folders are searched in turn on the one connection, since IMAP has a
 // single selected mailbox and there is nothing to run in parallel. The limit
-// is applied twice, once per folder and once to the merge, so a search of
-// twenty folders does not fetch twenty pages worth of envelopes to discard
-// most of them.
+// is applied twice, once per folder and once to the merge. Each folder gives
+// its own newest, so the newest of those are the newest overall.
 func (c *IMAPClient) SearchFoldersPage(ctx context.Context, folders []string, criteria SearchCriteria) (EnvelopePage, error) {
 	if len(folders) == 1 {
 		return c.SearchPage(ctx, folders[0], criteria)
@@ -713,18 +713,18 @@ func (c *IMAPClient) SearchFoldersPage(ctx context.Context, folders []string, cr
 	// Date is the only ordering that means anything across mailboxes, UIDs
 	// being unrelated between them. Folder and UID break ties so that two runs
 	// of the same search agree.
-	slices.SortFunc(page.Messages, func(a, b Envelope) int {
-		if c := a.Date.Compare(b.Date); c != 0 {
+	slices.SortStableFunc(page.Messages, func(a, b Envelope) int {
+		if c := b.Date.Compare(a.Date); c != 0 {
 			return c
 		}
 		if c := strings.Compare(a.Folder, b.Folder); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.UID, b.UID)
+		return cmp.Compare(b.UID, a.UID)
 	})
 
 	if criteria.Limit > 0 && len(page.Messages) > criteria.Limit {
-		page.Messages = page.Messages[len(page.Messages)-criteria.Limit:]
+		page.Messages = page.Messages[:criteria.Limit]
 	}
 	return page, nil
 }
@@ -732,6 +732,12 @@ func (c *IMAPClient) SearchFoldersPage(ctx context.Context, folders []string, cr
 // SearchPage is Search plus how many messages matched before the limit cut the
 // result down. A search that quietly returns its limit looks the same as one
 // that found exactly that many.
+//
+// Results are newest first by date: the Date header, or for a message
+// without a usable one, when the server received it. With a limit, they are
+// the newest that many of everything that matched. UIDs do not decide either:
+// a message that was imported or moved has a new UID and its old date, and
+// cutting by UID first would drop newer mail in favour of it.
 func (c *IMAPClient) SearchPage(ctx context.Context, folder string, criteria SearchCriteria) (EnvelopePage, error) {
 	c.logger.Debug("searching", "folder", folder)
 
@@ -759,33 +765,118 @@ func (c *IMAPClient) SearchPage(ctx context.Context, folder string, criteria Sea
 		return page, nil
 	}
 
+	// More matches than were asked for: find out which are the newest
+	// before fetching anything about them. Only their dates are read here.
 	if criteria.Limit > 0 && len(allUIDs) > criteria.Limit {
-		allUIDs = allUIDs[len(allUIDs)-criteria.Limit:]
-	}
-
-	uidSet := new(imap.UIDSet)
-	for _, uid := range allUIDs {
-		uidSet.AddNum(uid)
+		if allUIDs, err = c.newestByDate(ctx, allUIDs, criteria.Limit); err != nil {
+			return EnvelopePage{}, err
+		}
 	}
 
 	fetchOpts := &imap.FetchOptions{
-		Envelope:   true,
-		Flags:      true,
-		UID:        true,
-		RFC822Size: true,
+		Envelope:     true,
+		Flags:        true,
+		UID:          true,
+		RFC822Size:   true,
+		InternalDate: true,
 	}
 
-	messages, err := c.client.Fetch(*uidSet, fetchOpts).Collect()
+	messages, err := c.client.Fetch(imap.UIDSetNum(allUIDs...), fetchOpts).Collect()
 	if err != nil {
 		return EnvelopePage{}, fmt.Errorf("FETCH search results: %w", err)
 	}
 
-	envelopes := make([]Envelope, 0, len(messages))
-	for i := len(messages) - 1; i >= 0; i-- {
-		envelopes = append(envelopes, imapEnvelopeToEnvelope(messages[i], folder))
+	dated := make([]datedUID, 0, len(messages))
+	byUID := make(map[imap.UID]Envelope, len(messages))
+	for _, msg := range messages {
+		env := imapEnvelopeToEnvelope(msg, folder)
+		byUID[msg.UID] = env
+		dated = append(dated, datedUID{uid: msg.UID, date: dateOrArrival(env.Date, msg.InternalDate)})
+	}
+	sortNewestFirst(dated)
+
+	envelopes := make([]Envelope, 0, len(dated))
+	for _, d := range dated {
+		envelopes = append(envelopes, byUID[d.uid])
 	}
 	page.Messages = envelopes
 	return page, nil
+}
+
+// datedUID is a message and the date it is ordered by.
+type datedUID struct {
+	uid  imap.UID
+	date time.Time
+}
+
+// sortNewestFirst orders by date, newest first. Among messages of one date
+// the one that arrived later, which is the higher UID, comes first.
+func sortNewestFirst(dated []datedUID) {
+	slices.SortFunc(dated, func(a, b datedUID) int {
+		if c := b.date.Compare(a.date); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.uid, a.uid)
+	})
+}
+
+// dateOrArrival is the date a message is ordered by: what its Date header
+// says, or when that is missing or unreadable, when the server received it.
+// It is the rule the SORT extension (RFC 5256) uses for the same purpose.
+func dateOrArrival(date, arrival time.Time) time.Time {
+	if date.IsZero() {
+		return arrival
+	}
+	return date
+}
+
+// searchDateBatch is how many messages' dates are asked for in one FETCH.
+const searchDateBatch = 1000
+
+// newestByDate returns the limit newest of uids, by dateOrArrival. It reads
+// the Date header and the arrival time of every one of them and nothing
+// else, which is the least that settles the order: the alternative, cutting
+// the list by UID first, is cheaper and wrong.
+func (c *IMAPClient) newestByDate(ctx context.Context, uids []imap.UID, limit int) ([]imap.UID, error) {
+	dated := make([]datedUID, 0, len(uids))
+
+	for start := 0; start < len(uids); start += searchDateBatch {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		batch := uids[start:min(start+searchDateBatch, len(uids))]
+
+		messages, err := c.client.Fetch(imap.UIDSetNum(batch...), &imap.FetchOptions{
+			UID:          true,
+			InternalDate: true,
+			BodySection: []*imap.FetchItemBodySection{{
+				Specifier:    imap.PartSpecifierHeader,
+				HeaderFields: []string{"Date"},
+				Peek:         true,
+			}},
+		}).Collect()
+		if err != nil {
+			return nil, fmt.Errorf("FETCH dates of search results: %w", err)
+		}
+		for _, msg := range messages {
+			var date time.Time
+			for _, section := range msg.BodySection {
+				date = dateFrom(section.Bytes)
+				break
+			}
+			dated = append(dated, datedUID{uid: msg.UID, date: dateOrArrival(date, msg.InternalDate)})
+		}
+	}
+
+	sortNewestFirst(dated)
+	if len(dated) > limit {
+		dated = dated[:limit]
+	}
+	newest := make([]imap.UID, len(dated))
+	for i, d := range dated {
+		newest[i] = d.uid
+	}
+	return newest, nil
 }
 
 // FetchThread returns the conversation the message at uid in folders[0]

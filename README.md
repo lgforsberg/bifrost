@@ -387,7 +387,7 @@ bifrost --json search --subject invoice --all-folders |
   jq -r '.[] | "\(.folder)\t\(.uid)\t\(.subject)"'
 ```
 
-Merged results are ordered by date, oldest first, the same as a single-folder search. `--limit` applies to the merged set, so `--limit 10` gives the ten most recent matches across all the folders rather than ten from each. With `--with-total`, `total` counts every match everywhere.
+Results are ordered by date, newest first, whether one folder is searched or several, so the first result is always the most recent match. The date is the message's own `Date` header (when the server received it, for a message without one), not its UID: an imported or moved message has a new UID and its old date. `--limit` is applied to that order and to the merged set, so `--limit 10` gives the ten most recent matches across all the folders rather than ten from each. To find them the dates of every match are read, which on a search that matches tens of thousands of messages takes noticeably longer than the search itself. With `--with-total`, `total` counts every match everywhere.
 
 The folders are searched one after another on the same connection, IMAP having one selected mailbox at a time, so an account with many folders takes proportionally longer. `--all-folders` and `--folder` ask for different things and cannot be combined.
 

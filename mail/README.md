@@ -259,7 +259,7 @@ When `peek` is true, the `\Seen` flag is not set.
 func (c *IMAPClient) Search(ctx context.Context, folder string, criteria SearchCriteria) ([]Envelope, error)
 ```
 
-Server-side IMAP SEARCH. Supports text fields, date ranges, flags, and IMAP keywords.
+Server-side IMAP SEARCH. Supports text fields, date ranges, flags, and IMAP keywords. Results are newest first by date (the `Date` header, or the arrival time for a message without one), and `Limit` keeps the newest that many of everything that matched. When more matched than the limit, the date of every match is read to decide, since UID order is not date order.
 
 ### Threading
 
@@ -308,7 +308,7 @@ func (c *IMAPClient) SearchFoldersPage(ctx context.Context, folders []string, cr
 
 UIDs start at 1. Every call that takes a UID refuses 0 with `ErrInvalidUID` before sending anything, because a 0 in a UID set reaches the server as `*`, its newest message. `CheckUIDsExist` returns the subset of UIDs that exist in the folder.
 
-`SearchFoldersPage` runs one search over several folders and merges the results, ordered by date and limited across the merge rather than per folder. `Total` counts every match in every folder. The folders are searched in turn on the one connection, IMAP having a single selected mailbox. Every `Envelope` carries its `Folder`, which a merged result cannot be acted on without: a UID identifies a message only inside one mailbox.
+`SearchFoldersPage` runs one search over several folders and merges the results, newest first by date like a single-folder search, and limited across the merge rather than per folder. `Total` counts every match in every folder. The folders are searched in turn on the one connection, IMAP having a single selected mailbox. Every `Envelope` carries its `Folder`, which a merged result cannot be acted on without: a UID identifies a message only inside one mailbox.
 
 `FetchRaw` returns the message source unparsed, for archiving a `.eml`, forwarding whole, or inspecting a message that `FetchMessage` cannot make sense of.
 
