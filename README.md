@@ -618,7 +618,7 @@ bifrost send --to bob@example.com --subject "Q3" \
 
 Deriving is a fallback rather than a conversion: it resolves entities, breaks a line where the markup does, and drops `<script>`, `<style>` and `<head>` content, which is prose in no reader. Write the text half yourself when the wording matters.
 
-On `reply` and `forward` the quoted original is added to both halves, the HTML one as a `<blockquote>`. An original that was itself HTML is quoted as its own markup, minus any script or style blocks, rather than flattened to text.
+On `reply` and `forward` the quoted original is added to both halves, the HTML one as a `<blockquote>`. An answer given only as `--body-html` is derived into the plain-text half as well, ahead of the quote, so a reader without HTML gets the answer and not just the message being answered. An original that was itself HTML is quoted as its own markup, minus any script or style blocks, rather than flattened to text.
 
 ### Multi-account
 

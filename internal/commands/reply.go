@@ -54,13 +54,7 @@ func Reply(g *cmdutil.GlobalFlags, args []string) error {
 	}
 
 	quoteOriginal := g.Config.Defaults.QuoteReplies && !*noQuote
-	opts := mail.BuildReply(*acct, original, body, *all, quoteOriginal)
-	if htmlBody != "" {
-		opts.HTMLBody = htmlBody
-		if quoteOriginal {
-			opts.HTMLBody += mail.QuoteBodyHTML(original)
-		}
-	}
+	opts := mail.BuildReplyHTML(*acct, original, body, htmlBody, *all, quoteOriginal)
 	if *fromAddr != "" {
 		opts.From.Address = *fromAddr
 	}

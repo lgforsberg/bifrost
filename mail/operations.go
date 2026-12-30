@@ -89,6 +89,49 @@ func BuildReply(account AccountConfig, original *Message, body string, replyAll 
 	}
 }
 
+// BuildReplyHTML is BuildReply for an answer that has an HTML version. Both
+// parts of the result hold the answer followed by the quoted original.
+//
+// An answer given only as HTML gets its plain-text version here, before the
+// quote is added. Left to composing it would not get one: by then the quote
+// has made the plain-text part non-empty, and that part would go out holding
+// the original message and none of the answer.
+//
+// With no htmlBody this is BuildReply.
+func BuildReplyHTML(account AccountConfig, original *Message, textBody, htmlBody string, replyAll bool, quoteOriginal bool) SendOptions {
+	if htmlBody == "" {
+		return BuildReply(account, original, textBody, replyAll, quoteOriginal)
+	}
+	if textBody == "" {
+		textBody = htmlToText(htmlBody)
+	}
+
+	opts := BuildReply(account, original, textBody, replyAll, quoteOriginal)
+	opts.HTMLBody = htmlBody
+	if quoteOriginal {
+		opts.HTMLBody += QuoteBodyHTML(original)
+	}
+	return opts
+}
+
+// BuildForwardHTML is BuildForward for a note that has an HTML version. As
+// in BuildReplyHTML, a note given only as HTML is put into the plain-text
+// part as well, ahead of the forwarded message. With no htmlBody this is
+// BuildForward.
+func BuildForwardHTML(account AccountConfig, original *Message, to []Address, textBody, htmlBody string) SendOptions {
+	if htmlBody == "" {
+		return BuildForward(account, original, to, textBody)
+	}
+	if textBody == "" {
+		textBody = htmlToText(htmlBody)
+	}
+
+	opts := BuildForward(account, original, to, textBody)
+	// A forward always carries the original, so the HTML part does too.
+	opts.HTMLBody = htmlBody + QuoteBodyHTML(original)
+	return opts
+}
+
 // replyTargets is where a reply is addressed. Reply-To wins when the sender
 // set one, which is how mailing lists route answers back to the list and how
 // send-as setups keep them off the mailbox that did the sending. It is a list,

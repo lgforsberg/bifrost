@@ -381,9 +381,13 @@ Composes, delivers via SMTP, and optionally saves a copy to the Sent folder. Bli
 ```go
 func BuildReply(account AccountConfig, original *Message, body string, replyAll bool, quoteOriginal bool) SendOptions
 func BuildForward(account AccountConfig, original *Message, to []Address, body string) SendOptions
+func BuildReplyHTML(account AccountConfig, original *Message, textBody, htmlBody string, replyAll bool, quoteOriginal bool) SendOptions
+func BuildForwardHTML(account AccountConfig, original *Message, to []Address, textBody, htmlBody string) SendOptions
 ```
 
 Pure functions — construct `SendOptions` for reply/forward with correct headers, quoting, and attachments. No I/O. Pass the result to `Send`.
+
+Use the `HTML` builders when the answer has an HTML version. They put the answer and the quoted original into both parts, and an answer given only as HTML gets a plain-text version first. Setting `HTMLBody` on the result of `BuildReply` yourself leaves the plain-text part holding the quote alone, because composing only derives the text from the HTML when there is no text at all.
 
 ```go
 func Archive(ctx context.Context, imap *IMAPClient, folder string, uids []uint32) error

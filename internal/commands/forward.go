@@ -57,12 +57,9 @@ func Forward(g *cmdutil.GlobalFlags, args []string) error {
 		return err
 	}
 
-	opts := mail.BuildForward(*acct, original, parseAddressFlags(toFlag), body)
-	// A forward always carries the original, so the HTML alternative quotes it
-	// too. There is no --no-quote here for the same reason.
-	if htmlBody != "" {
-		opts.HTMLBody = htmlBody + mail.QuoteBodyHTML(original)
-	}
+	// A forward always carries the original, in both alternatives. There is
+	// no --no-quote here for that reason.
+	opts := mail.BuildForwardHTML(*acct, original, parseAddressFlags(toFlag), body, htmlBody)
 	if *fromAddr != "" {
 		opts.From.Address = *fromAddr
 	}
