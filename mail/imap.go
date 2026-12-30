@@ -1096,29 +1096,34 @@ func toUIDSet(uids []uint32) imap.UIDSet {
 	return imap.UIDSetNum(imapUIDs...)
 }
 
+// envelopeAddresses converts an address list from an IMAP envelope, leaving
+// out the markers IMAP uses for RFC 5322 group syntax. A group such as
+// "undisclosed-recipients:;" arrives as an entry opening it and one closing
+// it, neither of which has a host or is an address; the members in between,
+// if any, are ordinary entries and are kept.
+func envelopeAddresses(list []imap.Address) []Address {
+	var out []Address
+	for i := range list {
+		addr := list[i].Addr()
+		if addr == "" {
+			continue
+		}
+		out = append(out, Address{Name: list[i].Name, Address: addr})
+	}
+	return out
+}
+
 func imapEnvelopeToEnvelope(msg *imapclient.FetchMessageBuffer, folder string) Envelope {
 	env := msg.Envelope
 
-	from := Address{}
-	if env != nil && len(env.From) > 0 {
-		from = Address{
-			Name:    env.From[0].Name,
-			Address: env.From[0].Addr(),
-		}
-	}
-
-	var to []Address
+	var from Address
+	var to, cc []Address
 	if env != nil {
-		for _, a := range env.To {
-			to = append(to, Address{Name: a.Name, Address: a.Addr()})
+		if senders := envelopeAddresses(env.From); len(senders) > 0 {
+			from = senders[0]
 		}
-	}
-
-	var cc []Address
-	if env != nil {
-		for _, a := range env.Cc {
-			cc = append(cc, Address{Name: a.Name, Address: a.Addr()})
-		}
+		to = envelopeAddresses(env.To)
+		cc = envelopeAddresses(env.Cc)
 	}
 
 	flags := make([]string, len(msg.Flags))

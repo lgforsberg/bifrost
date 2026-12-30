@@ -2,9 +2,13 @@ package mail
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 )
 
 // Walks the draft lifecycle without a server: SaveDraft stores a copy that
@@ -308,4 +312,171 @@ func containsStr(ss []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func addressesOf(list []Address) []string {
+	out := make([]string, len(list))
+	for i, a := range list {
+		out[i] = a.Address
+	}
+	return out
+}
+
+// Mass mail is often addressed "To: undisclosed-recipients:;". IMAP reports
+// such a group as marker entries with no host, which are not addresses and
+// must not turn up as recipients with nothing in them.
+func TestEnvelope_SkipsGroupMarkers(t *testing.T) {
+	msg := &imapclient.FetchMessageBuffer{
+		UID: 7,
+		Envelope: &imap.Envelope{
+			Subject: "Newsletter",
+			From: []imap.Address{
+				{Mailbox: "team"}, // a group opening: "team:"
+				{Name: "News", Mailbox: "news", Host: "example.org"},
+				{}, // and its close
+			},
+			To: []imap.Address{
+				{Mailbox: "undisclosed-recipients"},
+				{},
+			},
+			Cc: []imap.Address{
+				{Mailbox: "friends"},
+				{Mailbox: "ann", Host: "example.org"},
+				{Mailbox: "bo", Host: "example.org"},
+				{},
+			},
+		},
+	}
+
+	env := imapEnvelopeToEnvelope(msg, "INBOX")
+
+	if env.From.Address != "news@example.org" || env.From.Name != "News" {
+		t.Errorf("From = %+v, want the first real address", env.From)
+	}
+	if len(env.To) != 0 {
+		t.Errorf("To = %+v, want nothing: the group is empty", env.To)
+	}
+	if got := addressesOf(env.Cc); !slices.Equal(got, []string{"ann@example.org", "bo@example.org"}) {
+		t.Errorf("Cc = %v, want the two members of the group", got)
+	}
+}
+
+// Whatever reaches a reply by another road, an address with nothing in it is
+// not a recipient, and offering one to the SMTP server fails the whole send.
+func TestBuildReply_AllIgnoresEmptyAddresses(t *testing.T) {
+	acct := AccountConfig{Address: "me@example.com"}
+	original := &Message{}
+	original.From = Address{Address: "alice@example.com"}
+	original.To = []Address{{}, {Address: "  "}}
+	original.Cc = []Address{{Address: ""}, {Address: "bob@example.com"}}
+
+	opts := BuildReply(acct, original, "Thanks.", true, false)
+
+	if got := addressesOf(opts.To); !slices.Equal(got, []string{"alice@example.com"}) {
+		t.Errorf("To = %q, want only alice", got)
+	}
+	if got := addressesOf(opts.Cc); !slices.Equal(got, []string{"bob@example.com"}) {
+		t.Errorf("Cc = %q, want only bob", got)
+	}
+	if got := collectRecipients(opts); !slices.Equal(got, []string{"alice@example.com", "bob@example.com"}) {
+		t.Errorf("recipients = %q", got)
+	}
+}
+
+func TestCollectRecipients_IgnoresEmptyAddresses(t *testing.T) {
+	got := collectRecipients(SendOptions{
+		To:  []Address{{Address: ""}, {Address: "a@example.com"}},
+		Cc:  []Address{{Address: " "}},
+		Bcc: []Address{{}, {Address: "A@example.com"}, {Address: "b@example.com"}},
+	})
+	if !slices.Equal(got, []string{"a@example.com", "b@example.com"}) {
+		t.Errorf("recipients = %q, want a and b once each", got)
+	}
+}
+
+// Two ticket queues behind one mailbox are two recipients. Dropping the tag
+// to spot duplicates made them one, and the second queue never saw the reply.
+func TestBuildReply_AllKeepsDistinctPlusTags(t *testing.T) {
+	acct := AccountConfig{Address: "me@example.com"}
+	original := &Message{}
+	original.From = Address{Address: "alice@example.com"}
+	original.To = []Address{
+		{Address: "support+billing@vendor.example"},
+		{Address: "support+shipping@vendor.example"},
+		{Address: "Support+Billing@vendor.example"}, // the same queue again
+	}
+	original.Cc = []Address{{Address: "support+returns@vendor.example"}}
+
+	opts := BuildReply(acct, original, "Thanks.", true, false)
+
+	wantTo := []string{"alice@example.com", "support+billing@vendor.example", "support+shipping@vendor.example"}
+	if got := addressesOf(opts.To); !slices.Equal(got, wantTo) {
+		t.Errorf("To = %q, want %q", got, wantTo)
+	}
+	if got := addressesOf(opts.Cc); !slices.Equal(got, []string{"support+returns@vendor.example"}) {
+		t.Errorf("Cc = %q, want the third queue", got)
+	}
+}
+
+// Mail delivered to a tagged form of one's own address is still one's own.
+func TestBuildReply_AllExcludesSelfUnderAPlusTag(t *testing.T) {
+	acct := AccountConfig{Address: "me@example.com"}
+	original := &Message{}
+	original.From = Address{Address: "alice@example.com"}
+	original.To = []Address{{Address: "Me+lists@Example.com"}, {Address: "bob@example.com"}}
+
+	opts := BuildReply(acct, original, "Thanks.", true, false)
+
+	if got := addressesOf(opts.To); !slices.Equal(got, []string{"alice@example.com", "bob@example.com"}) {
+		t.Errorf("To = %q, want alice and bob without the account itself", got)
+	}
+}
+
+// Reply-all on something one sent oneself continues the conversation with the
+// people it went to. It does not put the sender first among the recipients.
+func TestBuildReply_AllOnOwnSentMailAddressesTheRecipients(t *testing.T) {
+	acct := AccountConfig{Address: "me@example.com"}
+	original := &Message{}
+	original.From = Address{Address: "me@example.com"}
+	original.To = []Address{{Address: "bob@example.com"}}
+	original.Cc = []Address{{Address: "carol@example.com"}, {Address: "me@example.com"}}
+
+	opts := BuildReply(acct, original, "One more thing.", true, false)
+
+	if got := addressesOf(opts.To); !slices.Equal(got, []string{"bob@example.com"}) {
+		t.Errorf("To = %q, want bob", got)
+	}
+	if got := addressesOf(opts.Cc); !slices.Equal(got, []string{"carol@example.com"}) {
+		t.Errorf("Cc = %q, want carol", got)
+	}
+}
+
+// A note to oneself has nobody else on it, and replying to it has to go
+// somewhere.
+func TestBuildReply_AllOnANoteToSelfStillHasARecipient(t *testing.T) {
+	acct := AccountConfig{Address: "me@example.com"}
+	original := &Message{}
+	original.From = Address{Address: "me@example.com"}
+	original.To = []Address{{Address: "me@example.com"}}
+
+	opts := BuildReply(acct, original, "And another.", true, false)
+
+	if got := addressesOf(opts.To); !slices.Equal(got, []string{"me@example.com"}) {
+		t.Errorf("To = %q, want the account itself", got)
+	}
+}
+
+// A Reply-To that lists an address twice is answered once.
+func TestBuildReply_DoesNotRepeatAReplyToAddress(t *testing.T) {
+	acct := AccountConfig{Address: "me@example.com"}
+	original := &Message{}
+	original.From = Address{Address: "alice@example.com"}
+	original.ReplyTo = []Address{{Address: "list@example.org"}, {Address: "LIST@example.org"}}
+
+	for _, all := range []bool{false, true} {
+		opts := BuildReply(acct, original, "Agreed.", all, false)
+		if got := addressesOf(opts.To); !slices.Equal(got, []string{"list@example.org"}) {
+			t.Errorf("reply-all %v: To = %q, want the list once", all, got)
+		}
+	}
 }

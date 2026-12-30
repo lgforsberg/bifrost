@@ -70,34 +70,7 @@ func appendToSent(ctx context.Context, imap *IMAPClient, opts SendOptions, deliv
 func BuildReply(account AccountConfig, original *Message, body string, replyAll bool, quoteOriginal bool) SendOptions {
 	inReplyTo, references := BuildReplyHeaders(original)
 
-	to := replyTargets(original)
-
-	// Addressing the same person twice is harmless but looks careless, and
-	// reply-all readily produces it: the sender is often in To as well.
-	addressed := make(map[string]bool, len(to))
-	for _, a := range to {
-		addressed[strings.ToLower(NormalizeAddress(a.Address))] = true
-	}
-
-	var cc []Address
-	if replyAll {
-		addressed[strings.ToLower(NormalizeAddress(account.Address))] = true
-
-		for _, a := range original.To {
-			key := strings.ToLower(NormalizeAddress(a.Address))
-			if !addressed[key] {
-				addressed[key] = true
-				to = append(to, a)
-			}
-		}
-		for _, a := range original.Cc {
-			key := strings.ToLower(NormalizeAddress(a.Address))
-			if !addressed[key] {
-				addressed[key] = true
-				cc = append(cc, a)
-			}
-		}
-	}
+	to, cc := replyRecipients(account, original, replyAll)
 
 	textBody := body
 	if quoteOriginal {
@@ -124,6 +97,80 @@ func replyTargets(original *Message) []Address {
 		return append([]Address(nil), original.ReplyTo...)
 	}
 	return []Address{original.From}
+}
+
+// replyRecipients works out who a reply goes to. A plain reply goes to the
+// reply targets. Reply-all adds everyone the original was addressed to, in
+// To and Cc as they were, and leaves the replying account out.
+//
+// One set covers every list, so nobody is addressed twice however the
+// original named them. Addresses are compared as written, ignoring case:
+// support+billing@ and support+shipping@ are different recipients and both
+// get the reply. An entry with no address in it, which is what is left of an
+// address group's markers, is nobody and is skipped.
+func replyRecipients(account AccountConfig, original *Message, replyAll bool) (to, cc []Address) {
+	seen := make(map[string]bool)
+	add := func(list []Address, a Address, skipSelf bool) []Address {
+		key := strings.ToLower(strings.TrimSpace(a.Address))
+		if key == "" || seen[key] {
+			return list
+		}
+		if skipSelf && isOwnAddress(account.Address, a.Address) {
+			return list
+		}
+		seen[key] = true
+		return append(list, a)
+	}
+
+	targets := replyTargets(original)
+	if !replyAll {
+		for _, a := range targets {
+			to = add(to, a, false)
+		}
+		return to, nil
+	}
+
+	for _, a := range targets {
+		to = add(to, a, true)
+	}
+	for _, a := range original.To {
+		to = add(to, a, true)
+	}
+	for _, a := range original.Cc {
+		cc = add(cc, a, true)
+	}
+
+	// Replying to all on one's own sent mail leaves the reply targets empty
+	// once the account is taken out, and the original recipients carry it.
+	// If they were only ever copied, they are who the reply is to.
+	if len(to) == 0 && len(cc) > 0 {
+		to, cc = cc, nil
+	}
+	// And if there was nobody else at all, a note to oneself, the reply goes
+	// where a plain one would.
+	if len(to) == 0 {
+		for _, a := range targets {
+			to = add(to, a, false)
+		}
+	}
+	return to, cc
+}
+
+// isOwnAddress reports whether candidate is the account's own address. A
+// tagged form of it counts, me+lists@ for me@, since that is the same
+// mailbox. The reverse is not assumed: an account that is itself configured
+// with a tag, team+one@, is one of several behind that name, and team+two@
+// is somebody else.
+func isOwnAddress(own, candidate string) bool {
+	own = strings.ToLower(strings.TrimSpace(own))
+	candidate = strings.ToLower(strings.TrimSpace(candidate))
+	if own == "" || candidate == "" {
+		return false
+	}
+	if candidate == own {
+		return true
+	}
+	return NormalizeAddressLower(own) == own && NormalizeAddressLower(candidate) == own
 }
 
 // BuildForward constructs SendOptions for forwarding a message.
@@ -324,15 +371,19 @@ func SendDraftWithOptions(ctx context.Context, account AccountConfig, imap *IMAP
 	return result, nil
 }
 
+// collectRecipients is the SMTP envelope: every address in To, Cc and Bcc,
+// once each.
 func collectRecipients(opts SendOptions) []string {
 	seen := make(map[string]bool)
 	var recipients []string
 	for _, lists := range [][]Address{opts.To, opts.Cc, opts.Bcc} {
 		for _, a := range lists {
-			addr := strings.ToLower(a.Address)
-			if !seen[addr] {
+			// An entry with no address is not a recipient, and handing
+			// the server an empty one fails the whole delivery.
+			addr := strings.ToLower(strings.TrimSpace(a.Address))
+			if addr != "" && !seen[addr] {
 				seen[addr] = true
-				recipients = append(recipients, a.Address)
+				recipients = append(recipients, strings.TrimSpace(a.Address))
 			}
 		}
 	}

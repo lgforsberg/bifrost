@@ -450,7 +450,7 @@ bifrost reply [--folder FOLDER] [--all] [--from ADDR] [--no-quote] [--no-save]
               [--body TEXT | --body-file PATH] [--body-html TEXT | --body-html-file PATH] <uid>
 ```
 
-Automatically sets `In-Reply-To`/`References`. Quotes the original by default (`quoteReplies`). `--all` replies to all recipients, never addressing the same person twice or copying your own account.
+Automatically sets `In-Reply-To`/`References`. Quotes the original by default (`quoteReplies`). `--all` replies to all recipients, never addressing the same person twice or copying your own account. Addresses that differ only in a plus tag (`support+billing@`, `support+shipping@`) are different recipients and both are kept; a tagged form of your own address is still you. On a message you sent yourself, `--all` goes to the people it went to.
 
 Replies go to the original's `Reply-To` when it has one, falling back to `From`. That is what puts a reply to a mailing list back on the list rather than in the poster's personal mailbox.
 
