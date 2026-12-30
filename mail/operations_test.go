@@ -480,3 +480,12 @@ func TestBuildReply_DoesNotRepeatAReplyToAddress(t *testing.T) {
 		}
 	}
 }
+
+// Some servers call it "Junk Mail" and set no special-use attribute.
+func TestMatchSpecialFolder_KnowsJunkMail(t *testing.T) {
+	folders := []Folder{{Name: "INBOX"}, {Name: "Junk Mail"}}
+	got, ok := matchSpecialFolder(folders, "\\Junk")
+	if !ok || got != "Junk Mail" {
+		t.Errorf("\\Junk resolved to %q (%v), want Junk Mail", got, ok)
+	}
+}

@@ -1046,7 +1046,7 @@ var specialFolderFallbacks = map[string][]string{
 	"\\Sent":    {"Sent", "Sent Messages", "Sent Items"},
 	"\\Drafts":  {"Drafts", "Draft"},
 	"\\Trash":   {"Trash", "Deleted Items", "Deleted Messages"},
-	"\\Junk":    {"Junk", "Spam", "Junk E-mail"},
+	"\\Junk":    {"Junk", "Spam", "Junk E-mail", "Junk Mail"},
 }
 
 // matchSpecialFolder resolves a special-use attribute to a folder name. What
