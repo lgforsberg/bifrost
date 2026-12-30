@@ -12,8 +12,10 @@ var (
 	htmlTagRe       = regexp.MustCompile(`<[^>]*>`)
 
 	// Elements whose content is not text at all. Stripping only the tags
-	// would leave a stylesheet or a script sitting in the message. Spelled out
+	// would leave a stylesheet or a script sitting in the text. Spelled out
 	// per element because RE2 has no backreference to match the closing tag.
+	// This tidies text for reading. It is not a way to make HTML safe to
+	// show: nothing built from it is ever put back into markup unescaped.
 	htmlDropRe = regexp.MustCompile(`(?is)` +
 		`<script\b[^>]*>.*?</script\s*>` +
 		`|<style\b[^>]*>.*?</style\s*>` +
@@ -72,18 +74,23 @@ func QuoteBody(original *Message) string {
 	return b.String()
 }
 
-// QuoteBodyHTML is QuoteBody for the HTML half of a reply or forward. An
-// original that was HTML is quoted as itself rather than flattened to text and
-// escaped back, which would discard the formatting its sender chose. Script
-// and style blocks are dropped: they are not prose, and passing them on in a
-// message you are signing is not something to do by accident.
+// QuoteBodyHTML is QuoteBody for the HTML half of a reply or forward. The
+// original is quoted as text: its own plain-text version, or the text of its
+// HTML when that is all there is, escaped and set in a <pre>.
+//
+// None of the original's markup is carried over. A reply goes out under the
+// name of whoever is replying, and the markup was written by somebody else:
+// pictures fetched from their server when the reply is opened, forms, and
+// whatever else was in it. Passing that through safely needs an HTML parser
+// and a list of what to allow, which a caller that wants a formatted quote
+// can apply to original.HTMLBody itself. Picking tags out with patterns, as
+// this once did, removes the markup that is written the expected way.
 func QuoteBodyHTML(original *Message) string {
-	var quoted string
-	if original.HTMLBody != "" {
-		quoted = htmlDropRe.ReplaceAllString(original.HTMLBody, "")
-	} else {
-		quoted = "<pre>" + html.EscapeString(original.TextBody) + "</pre>"
+	body := original.TextBody
+	if body == "" && original.HTMLBody != "" {
+		body = htmlToText(original.HTMLBody)
 	}
+	quoted := `<pre style="white-space: pre-wrap">` + html.EscapeString(body) + "</pre>"
 
 	var b strings.Builder
 	b.WriteString("\n<hr>\n<p>--- Original Message ---<br>\n")

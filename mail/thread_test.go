@@ -165,21 +165,79 @@ func TestQuoteBodyHTML(t *testing.T) {
 	msg.From = Address{Name: "Alice", Address: "alice@example.com"}
 	msg.Date = time.Date(2025, 6, 15, 10, 30, 0, 0, time.UTC)
 	msg.Subject = "Hello & goodbye"
-	msg.HTMLBody = "<style>p { color: red }</style><p>Hi <b>there</b>.</p>"
+	msg.HTMLBody = "<style>p { color: red }</style><p>Hi <b>there</b>.</p><p>a &lt; b</p>"
 
 	quoted := QuoteBodyHTML(msg)
 
 	if !strings.Contains(quoted, "<blockquote>") {
 		t.Error("the original is not quoted as a blockquote")
 	}
-	if !strings.Contains(quoted, "<p>Hi <b>there</b>.</p>") {
-		t.Error("the original lost its formatting")
+	if !strings.Contains(quoted, "Hi there.") {
+		t.Errorf("the original's words are missing: %s", quoted)
+	}
+	if !strings.Contains(quoted, "a &lt; b") {
+		t.Errorf("the original's text was not escaped: %s", quoted)
 	}
 	if strings.Contains(quoted, "color: red") {
 		t.Error("the original's stylesheet was carried into the reply")
 	}
 	if !strings.Contains(quoted, "Hello &amp; goodbye") {
 		t.Errorf("the subject was not escaped into the markup: %s", quoted)
+	}
+}
+
+// The quote is the original's words and none of its markup. What goes out in
+// a reply goes out under the name of the person replying, and markup written
+// by whoever sent the original is not theirs to vouch for.
+func TestQuoteBodyHTML_CarriesNoMarkupFromTheOriginal(t *testing.T) {
+	msg := &Message{}
+	msg.From = Address{Address: "alice@example.com"}
+	msg.Date = time.Date(2025, 6, 15, 10, 30, 0, 0, time.UTC)
+	msg.HTMLBody = `<p>Hello</p>` +
+		`<scr<script>x</script>ipt>alert(2)</script>` +
+		`<img src="https://tracker.example/pixel.gif" onerror="alert(1)">` +
+		`<iframe src="javascript:alert(3)"></iframe>` +
+		`<form action="https://collect.example/"><input name="password"></form>` +
+		`<a href="https://example.com/" onclick="alert(4)">a link</a>`
+
+	quoted := QuoteBodyHTML(msg)
+
+	if !strings.Contains(quoted, "Hello") || !strings.Contains(quoted, "a link") {
+		t.Errorf("the original's words are missing: %s", quoted)
+	}
+	// Everything between the tags written here has to be text.
+	start := strings.Index(quoted, "<blockquote>")
+	end := strings.LastIndex(quoted, "</blockquote>")
+	if start < 0 || end < 0 {
+		t.Fatalf("no blockquote: %s", quoted)
+	}
+	inner := quoted[start+len("<blockquote>") : end]
+	inner = strings.TrimSpace(inner)
+	if !strings.HasPrefix(inner, "<pre") || !strings.HasSuffix(inner, "</pre>") {
+		t.Fatalf("the quote is not one block of preformatted text: %s", inner)
+	}
+	text := inner[strings.Index(inner, ">")+1 : len(inner)-len("</pre>")]
+	if strings.ContainsAny(text, "<>") {
+		t.Errorf("markup from the original is in the quote: %s", text)
+	}
+	for _, gone := range []string{"tracker.example", "onerror", "javascript:", "collect.example", "onclick"} {
+		if strings.Contains(quoted, gone) {
+			t.Errorf("%q from the original's markup is in the quote: %s", gone, quoted)
+		}
+	}
+}
+
+// The sender's own plain-text version is the better source for the quote
+// when there is one.
+func TestQuoteBodyHTML_PrefersTheOriginalsOwnText(t *testing.T) {
+	msg := &Message{}
+	msg.From = Address{Address: "alice@example.com"}
+	msg.TextBody = "The text version."
+	msg.HTMLBody = "<p>The <b>HTML</b> version.</p>"
+
+	quoted := QuoteBodyHTML(msg)
+	if !strings.Contains(quoted, "The text version.") || strings.Contains(quoted, "HTML") {
+		t.Errorf("quoted: %s", quoted)
 	}
 }
 

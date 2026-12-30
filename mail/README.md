@@ -446,7 +446,7 @@ func QuoteBodyHTML(original *Message) string
 
 `BuildReplyHeaders` generates correct `In-Reply-To` and `References` chains for Gmail and Apple Mail threading compatibility.
 
-`QuoteBodyHTML` is `QuoteBody` for the HTML half of a reply or forward. An original that was HTML is quoted as its own markup inside a `<blockquote>`, minus script and style blocks; a plain-text original is escaped into a `<pre>`.
+`QuoteBodyHTML` is `QuoteBody` for the HTML half of a reply or forward. The original is quoted as text, escaped into a `<pre>` inside a `<blockquote>`: its plain-text body, or the text of its HTML when it has no other. None of the original's markup is carried into the quote. A caller that wants a formatted quote has to sanitise `original.HTMLBody` with a real HTML parser itself.
 
 `QuoteBody` formats the original message as a quoted reply block, falling back to stripped HTML if no plain text body exists.
 
