@@ -71,6 +71,11 @@ type Hooks struct {
 	// selected at the time.
 	OnSearch func(mailbox string) error
 
+	// Namespace, when set, replaces the answer to NAMESPACE, for standing
+	// in for a server that keeps a person's folders under a prefix such as
+	// "INBOX." and refuses, or misplaces, anything created beside it.
+	Namespace *imap.NamespaceData
+
 	// Trace, when set, is told the name of each command that can change or
 	// remove mail as the session receives it: "COPY", "MOVE", "STORE
 	// \Deleted", "EXPUNGE" or "UID EXPUNGE". It runs on the server's
@@ -158,6 +163,13 @@ func (s *hookedSession) List(w *imapserver.ListWriter, ref string, patterns []st
 		}
 	}
 	return nil
+}
+
+func (s *hookedSession) Namespace() (*imap.NamespaceData, error) {
+	if s.hooks.Namespace != nil {
+		return s.hooks.Namespace, nil
+	}
+	return s.UserSession.Namespace()
 }
 
 func (s *hookedSession) trace(command string) {

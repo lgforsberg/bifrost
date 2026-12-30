@@ -61,7 +61,7 @@ func TestMatchSpecialFolder(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, ok := matchSpecialFolder(tt.folders, tt.attr)
+			got, ok := matchSpecialFolder(tt.folders, tt.attr, "")
 			if ok != tt.wantOK {
 				t.Fatalf("matched = %v, want %v", ok, tt.wantOK)
 			}

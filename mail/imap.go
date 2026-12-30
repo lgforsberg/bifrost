@@ -42,6 +42,11 @@ type IMAPClient struct {
 
 	// release stops the watcher that drops the connection on cancellation.
 	release func()
+
+	// namespace is the prefix the server said personal folders go under,
+	// once it has been asked. Read and written with op held.
+	namespace      string
+	namespaceKnown bool
 }
 
 func NewIMAPClient(config AccountConfig, logger *slog.Logger) *IMAPClient {
@@ -1107,7 +1112,8 @@ func (c *IMAPClient) FetchThread(ctx context.Context, folders []string, uid uint
 
 // FetchThreadWithOptions returns the conversation the message at uid in
 // folders[0] belongs to, oldest first, with what is known to be missing from
-// it. With no folders named it looks in INBOX and Sent.
+// it. With no folders named it looks in INBOX and in the account's Sent
+// folder, found the way FindSpecialFolder finds it.
 //
 // Members are found by following identifiers: what the message calls itself
 // and what it names in In-Reply-To and References, then the same for every
@@ -1122,8 +1128,20 @@ func (c *IMAPClient) FetchThreadWithOptions(ctx context.Context, folders []strin
 	// A folder the caller named and that cannot be searched is worth a
 	// warning. One of the defaults that this account does not have is not.
 	named := len(folders) > 0
+	var sentErr error
 	if !named {
-		folders = []string{"INBOX", "Sent"}
+		// The inbox, and the Sent folder under whatever name this account
+		// has it: the configured one, the one the server marks, or a
+		// conventional one. A literal "Sent" finds half the conversation
+		// only on the accounts that happen to call it that.
+		sent, err := c.specialFolderOr(ctx, "\\Sent", "Sent")
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return Thread{}, ctxErr
+			}
+			sent, sentErr = "Sent", err
+		}
+		folders = []string{"INBOX", sent}
 	}
 
 	target, err := c.FetchMessage(ctx, folders[0], uid, true)
@@ -1137,6 +1155,9 @@ func (c *IMAPClient) FetchThreadWithOptions(ctx context.Context, folders []strin
 		named:   named,
 		found:   map[string]threadMember{},
 		skipped: map[string]bool{},
+	}
+	if sentErr != nil {
+		walk.warn("the Sent folder could not be looked up, so %q was tried: %v", folders[1], sentErr)
 	}
 	if opts.DropAttachmentData {
 		dropAttachmentData(target)
@@ -1555,15 +1576,102 @@ func (c *IMAPClient) FindSpecialFolder(ctx context.Context, attr string) (string
 	if err != nil {
 		return "", err
 	}
-	if name, ok := matchSpecialFolder(folders, attr); ok {
+	if name, ok := matchSpecialFolder(folders, attr, ""); ok {
 		return name, nil
+	}
+	// Not marked by the server, and not under a conventional name at the
+	// top level or under the inbox. One more place: a server that keeps
+	// personal folders under some other prefix says so in NAMESPACE.
+	if prefix := c.personalPrefix(ctx, folders); prefix != "" {
+		if name, ok := matchSpecialFolder(folders, attr, prefix); ok {
+			return name, nil
+		}
 	}
 	return "", fmt.Errorf("special folder %s: %w", attr, ErrNotFound)
 }
 
+// personalPrefix is what this server puts in front of the names of a
+// person's own folders: nothing on most, "INBOX." or "INBOX/" on those that
+// keep every folder under the inbox. A folder created without it is refused
+// there, or ends up where no mail client shows it.
+//
+// The server is asked (NAMESPACE, RFC 2342). One that cannot be asked is
+// judged by its listing: when it has folders and every one of them is under
+// the inbox, that is where folders go.
+func (c *IMAPClient) personalPrefix(ctx context.Context, folders []Folder) string {
+	if prefix, ok := c.askNamespace(ctx); ok {
+		return prefix
+	}
+	return prefixFromListing(folders)
+}
+
+// askNamespace returns the prefix of the personal namespace, and whether the
+// server gave one. The answer does not change within a connection, so it is
+// asked for once.
+func (c *IMAPClient) askNamespace(ctx context.Context) (string, bool) {
+	done, err := c.begin(ctx)
+	if err != nil {
+		return "", false
+	}
+	defer done()
+
+	if c.namespaceKnown {
+		return c.namespace, true
+	}
+	if !c.client.Caps().Has(imap.CapNamespace) {
+		return "", false
+	}
+	data, err := c.client.Namespace().Wait()
+	if err != nil || len(data.Personal) == 0 {
+		return "", false
+	}
+	c.namespace, c.namespaceKnown = data.Personal[0].Prefix, true
+	return c.namespace, true
+}
+
+// prefixFromListing reads the personal prefix off a folder listing: the
+// inbox and its delimiter, when the server has other folders and all of them
+// are under the inbox. Anything else, an empty account included, says
+// nothing, and nothing is the answer.
+func prefixFromListing(folders []Folder) string {
+	prefix := ""
+	for _, f := range folders {
+		if strings.EqualFold(f.Name, "INBOX") {
+			continue
+		}
+		under, ok := underInbox(f)
+		if !ok {
+			return ""
+		}
+		prefix = f.Name[:len(f.Name)-len(under)]
+	}
+	return prefix
+}
+
+// underInbox returns what follows the inbox and the delimiter in a folder's
+// name, for a folder that is inside the inbox: "Sent" for "INBOX.Sent".
+func underInbox(f Folder) (rest string, ok bool) {
+	head := "INBOX" + f.Delimiter
+	if f.Delimiter == "" || len(f.Name) <= len(head) || !strings.EqualFold(f.Name[:len(head)], head) {
+		return "", false
+	}
+	return f.Name[len(head):], true
+}
+
+// placeFolder returns the name under which a new folder called name should
+// be created on this server.
+func (c *IMAPClient) placeFolder(ctx context.Context, name string) (string, error) {
+	folders, err := c.ListFolders(ctx)
+	if err != nil {
+		return "", err
+	}
+	return c.personalPrefix(ctx, folders) + name, nil
+}
+
 // DraftsFolder names the folder drafts are kept in: the configured override,
 // else the folder the server marks as \Drafts or lists under a conventional
-// name, else "Drafts" for a server that has none yet.
+// name, else "Drafts" for a server that has none yet, with the prefix in
+// front that such a server keeps personal folders under ("INBOX.Drafts").
 //
 // Only a server that answered and named no drafts folder gets the
 // conventional name. A LIST that failed is returned as the error it is: on
@@ -1582,7 +1690,10 @@ func (c *IMAPClient) DraftsFolder(ctx context.Context) (string, error) {
 func (c *IMAPClient) specialFolderOr(ctx context.Context, attr, fallback string) (string, error) {
 	folder, err := c.FindSpecialFolder(ctx, attr)
 	if errors.Is(err, ErrNotFound) {
-		return fallback, nil
+		if folder, err = c.placeFolder(ctx, fallback); err != nil {
+			return "", fmt.Errorf("finding where the %s folder goes: %w", attr, err)
+		}
+		return folder, nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("finding the %s folder: %w", attr, err)
@@ -1603,7 +1714,13 @@ var specialFolderFallbacks = map[string][]string{
 // matchSpecialFolder resolves a special-use attribute to a folder name. What
 // the server advertises always wins, because the conventional English names
 // are wrong on any localized account.
-func matchSpecialFolder(folders []Folder, attr string) (string, bool) {
+//
+// Failing that, the conventional names are looked for, in order of
+// preference, and each of them in three places: at the top level, directly
+// under the inbox ("INBOX.Trash"), which is where a whole family of servers
+// keeps every folder, and directly under prefix when there is one. Nowhere
+// deeper: "Projects/Archive" is a folder of somebody's own.
+func matchSpecialFolder(folders []Folder, attr, prefix string) (string, bool) {
 	for _, f := range folders {
 		for _, a := range f.Attributes {
 			if strings.EqualFold(a, attr) {
@@ -1615,6 +1732,19 @@ func matchSpecialFolder(folders []Folder, attr string) (string, bool) {
 	for _, name := range specialFolderFallbacks[attr] {
 		for _, f := range folders {
 			if strings.EqualFold(f.Name, name) {
+				return f.Name, true
+			}
+		}
+		for _, f := range folders {
+			if rest, ok := underInbox(f); ok && strings.EqualFold(rest, name) {
+				return f.Name, true
+			}
+		}
+		if prefix == "" {
+			continue
+		}
+		for _, f := range folders {
+			if strings.EqualFold(f.Name, prefix+name) {
 				return f.Name, true
 			}
 		}

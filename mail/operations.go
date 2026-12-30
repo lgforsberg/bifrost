@@ -269,7 +269,11 @@ func resolveOrCreate(ctx context.Context, imap *IMAPClient, attr, fallback strin
 		if !errors.Is(err, ErrNotFound) {
 			return "", fmt.Errorf("finding the %s folder: %w", attr, err)
 		}
-		name = fallback
+		// Where this server keeps folders, which on some is under the
+		// inbox and nowhere else.
+		if name, err = imap.placeFolder(ctx, fallback); err != nil {
+			return "", fmt.Errorf("finding where the %s folder goes: %w", attr, err)
+		}
 	}
 
 	if err := imap.EnsureFolder(ctx, name); err != nil {

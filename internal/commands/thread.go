@@ -21,7 +21,7 @@ type threadResponse struct {
 
 func Thread(g *cmdutil.GlobalFlags, args []string) error {
 	fs := flag.NewFlagSet("thread", flag.ContinueOnError)
-	foldersStr := fs.String("folders", "", "comma-separated folders to search across (default: INBOX and Sent)")
+	foldersStr := fs.String("folders", "", "comma-separated folders to search across (default: INBOX and the account's Sent folder)")
 	withData := fs.Bool("with-attachment-data", false, "include attachment bytes in JSON output")
 	noAttachments := fs.Bool("no-attachments", false, "exclude attachment data (now the default)")
 	withWarnings := fs.Bool("with-warnings", false, "JSON: an object with the messages and what may be missing from them")
