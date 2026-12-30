@@ -230,6 +230,14 @@ func (c *IMAPClient) Connect(ctx context.Context) error
 func (c *IMAPClient) Close() error
 ```
 
+### One Client, One Piece of Work
+
+A client is one connection, and an IMAP connection has one selected mailbox. UIDs mean something only inside it, so a call is a `SELECT` and the commands that follow it, taken together.
+
+Each method that talks to the server holds the connection for that long, and a call from another goroutine waits its turn. So two calls on one client cannot send one's `STORE` or `EXPUNGE` to the folder the other selected. That is a guard against a mistake, not a way to share a client: every call queues behind the slowest one, and the functions that are several calls in a row (`Send`, `SendDraft`, `Archive`, `TrashMessages` and the like) let other calls in between their steps. Use one client for one piece of work, such as one request, and connect another for work that runs at the same time.
+
+`Close` does not wait for a call in progress on another goroutine.
+
 ### Listing
 
 ```go

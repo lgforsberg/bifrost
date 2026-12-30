@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -20,10 +21,24 @@ import (
 	"github.com/emersion/go-message/charset"
 )
 
+// IMAPClient is one connection to one account's mailbox.
+//
+// Its methods may be called from several goroutines: each holds the
+// connection for as long as it needs the mailbox it selected, and the others
+// wait. That keeps one call's commands out of another call's folder. It does
+// not make a client something to share between requests: everything queues
+// behind the slowest call, and the functions built from several calls (Send,
+// SendDraft, Archive and the rest) let other calls in between their steps.
+// Use one client for one piece of work, and connect another for work that is
+// to run at the same time.
 type IMAPClient struct {
 	config AccountConfig
 	logger *slog.Logger
 	client *imapclient.Client
+
+	// op is held for the length of one operation: from selecting a mailbox
+	// to the last command that depends on it being the selected one.
+	op sync.Mutex
 
 	// release stops the watcher that drops the connection on cancellation.
 	release func()
@@ -123,6 +138,26 @@ func classifyIMAPAuthError(username string, err error, detail string) error {
 	return fmt.Errorf("login as %s: %w: %w", username, err, ErrAuthFailed)
 }
 
+// exclusive makes the caller the only operation on the connection until the
+// function it returns is called.
+//
+// A connection has one selected mailbox, and UIDs mean something only inside
+// it. An operation is therefore a SELECT and the commands that follow it,
+// taken together: were two of them to interleave, the second's SELECT would
+// send the first's STORE or EXPUNGE to a different folder, where the same
+// UIDs are other messages. The IMAP library serializes single commands, which
+// does not prevent that.
+//
+// Every method that sends commands holds this for as long as it needs the
+// mailbox it selected. Methods that only call other methods do not, and must
+// not: the lock is not reentrant.
+func (c *IMAPClient) exclusive() (done func()) {
+	c.op.Lock()
+	return c.op.Unlock
+}
+
+// Close logs out and closes the connection. It does not wait for an
+// operation in progress on another goroutine.
 func (c *IMAPClient) Close() error {
 	if c.release != nil {
 		c.release()
@@ -139,6 +174,8 @@ func (c *IMAPClient) Close() error {
 }
 
 func (c *IMAPClient) ListFolders(ctx context.Context) ([]Folder, error) {
+	defer c.exclusive()()
+
 	c.logger.Debug("listing folders")
 	mailboxes, err := c.client.List("", "*", nil).Collect()
 	if err != nil {
@@ -172,6 +209,8 @@ func (c *IMAPClient) ListEnvelopes(ctx context.Context, folder string, limit, of
 // SELECT reports anyway. Without it a caller cannot tell a full page from the
 // last one.
 func (c *IMAPClient) ListEnvelopePage(ctx context.Context, folder string, limit, offset int) (EnvelopePage, error) {
+	defer c.exclusive()()
+
 	c.logger.Debug("listing envelopes", "folder", folder, "limit", limit, "offset", offset)
 
 	mbox, err := c.client.Select(folder, nil).Wait()
@@ -226,6 +265,8 @@ func (c *IMAPClient) ListEnvelopePage(ctx context.Context, folder string, limit,
 // select the mailbox and returns no message data, so this is the cheap way to
 // ask "how many unread?" rather than listing envelopes and counting them.
 func (c *IMAPClient) FolderStatus(ctx context.Context, folder string) (FolderStatus, error) {
+	defer c.exclusive()()
+
 	c.logger.Debug("reading folder status", "folder", folder)
 
 	data, err := c.client.Status(folder, &imap.StatusOptions{
@@ -251,6 +292,8 @@ func (c *IMAPClient) FolderStatus(ctx context.Context, folder string) (FolderSta
 }
 
 func (c *IMAPClient) FetchMessage(ctx context.Context, folder string, uid uint32, peek bool) (*Message, error) {
+	defer c.exclusive()()
+
 	source, env, err := c.fetchSource(ctx, folder, uid, peek)
 	if err != nil {
 		return nil, err
@@ -272,6 +315,8 @@ func (c *IMAPClient) FetchMessage(ctx context.Context, folder string, uid uint32
 // forwards whole, and when a message will not parse it is the only view that
 // cannot be wrong about what arrived.
 func (c *IMAPClient) FetchRaw(ctx context.Context, folder string, uid uint32, peek bool) ([]byte, error) {
+	defer c.exclusive()()
+
 	source, _, err := c.fetchSource(ctx, folder, uid, peek)
 	return source, err
 }
@@ -331,6 +376,8 @@ func (c *IMAPClient) fetchSource(ctx context.Context, folder string, uid uint32,
 // else in the folder happens to be marked, and stopping half way would leave
 // these messages armed for the next client that expunges.
 func (c *IMAPClient) DeleteMessages(ctx context.Context, folder string, uids []uint32) error {
+	defer c.exclusive()()
+
 	c.logger.Debug("deleting messages", "folder", folder, "uids", uids)
 
 	if err := checkUIDs(uids...); err != nil {
@@ -384,6 +431,8 @@ func (c *IMAPClient) DeleteMessage(ctx context.Context, folder string, uid uint3
 // mean a plain EXPUNGE, which removes every message in the folder that anyone
 // has marked \Deleted.
 func (c *IMAPClient) MoveMessages(ctx context.Context, uids []uint32, from, to string) error {
+	defer c.exclusive()()
+
 	c.logger.Debug("moving messages", "from", from, "to", to, "uids", uids)
 
 	if err := checkUIDs(uids...); err != nil {
@@ -467,6 +516,8 @@ func (c *IMAPClient) RemoveKeyword(ctx context.Context, folder string, uids []ui
 // FetchFlags reads the flags of one message without pulling its body, for
 // deciding what to do with a message rather than reading it.
 func (c *IMAPClient) FetchFlags(ctx context.Context, folder string, uid uint32) ([]string, error) {
+	defer c.exclusive()()
+
 	if err := checkUIDs(uid); err != nil {
 		return nil, err
 	}
@@ -501,6 +552,8 @@ func (c *IMAPClient) FetchFlags(ctx context.Context, folder string, uid uint32) 
 // A UID that is not in the folder, and a folder that does not exist, are
 // ErrNotFound.
 func (c *IMAPClient) MessageSize(ctx context.Context, folder string, uid uint32) (int64, error) {
+	defer c.exclusive()()
+
 	if err := checkUIDs(uid); err != nil {
 		return 0, err
 	}
@@ -525,6 +578,8 @@ func (c *IMAPClient) MessageSize(ctx context.Context, folder string, uid uint32)
 }
 
 func (c *IMAPClient) storeFlags(folder string, uids []uint32, op imap.StoreFlagsOp, flag imap.Flag) error {
+	defer c.exclusive()()
+
 	if err := checkUIDs(uids...); err != nil {
 		return err
 	}
@@ -544,6 +599,8 @@ func (c *IMAPClient) storeFlags(folder string, uids []uint32, op imap.StoreFlags
 
 // CheckUIDsExist returns which of the given UIDs actually exist in the folder.
 func (c *IMAPClient) CheckUIDsExist(ctx context.Context, folder string, uids []uint32) ([]uint32, error) {
+	defer c.exclusive()()
+
 	if err := checkUIDs(uids...); err != nil {
 		return nil, err
 	}
@@ -570,6 +627,8 @@ func (c *IMAPClient) CheckUIDsExist(ctx context.Context, folder string, uids []u
 }
 
 func (c *IMAPClient) CreateFolder(ctx context.Context, name string) error {
+	defer c.exclusive()()
+
 	c.logger.Debug("creating folder", "name", name)
 	if err := c.client.Create(name, nil).Wait(); err != nil {
 		return classifyFolderError("create", name, err)
@@ -578,6 +637,8 @@ func (c *IMAPClient) CreateFolder(ctx context.Context, name string) error {
 }
 
 func (c *IMAPClient) RenameFolder(ctx context.Context, oldName, newName string) error {
+	defer c.exclusive()()
+
 	c.logger.Debug("renaming folder", "old", oldName, "new", newName)
 	if err := c.client.Rename(oldName, newName, nil).Wait(); err != nil {
 		return classifyFolderError("rename", oldName, err)
@@ -586,6 +647,8 @@ func (c *IMAPClient) RenameFolder(ctx context.Context, oldName, newName string) 
 }
 
 func (c *IMAPClient) DeleteFolder(ctx context.Context, name string) error {
+	defer c.exclusive()()
+
 	c.logger.Debug("deleting folder", "name", name)
 	if err := c.client.Delete(name).Wait(); err != nil {
 		return classifyFolderError("delete", name, err)
@@ -640,6 +703,8 @@ func isStatusResponse(err error) bool {
 // later calls on this client fail at once rather than hang, and a caller that
 // wants to carry on has to connect again.
 func (c *IMAPClient) AppendMessage(ctx context.Context, folder string, message []byte, flags []string) (uint32, error) {
+	defer c.exclusive()()
+
 	c.logger.Debug("appending message", "folder", folder, "size", len(message))
 
 	imapFlags := make([]imap.Flag, len(flags))
@@ -681,6 +746,8 @@ func (c *IMAPClient) AppendMessage(ctx context.Context, folder string, message [
 // is id, or 0 when there is none. It is how a message that was just appended
 // is found again on a server that did not report its UID.
 func (c *IMAPClient) findByMessageID(folder, id string) (uint32, error) {
+	defer c.exclusive()()
+
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return 0, fmt.Errorf("SELECT %s: %w", folder, err)
 	}
@@ -771,6 +838,8 @@ func (c *IMAPClient) SearchFoldersPage(ctx context.Context, folders []string, cr
 // a message that was imported or moved has a new UID and its old date, and
 // cutting by UID first would drop newer mail in favour of it.
 func (c *IMAPClient) SearchPage(ctx context.Context, folder string, criteria SearchCriteria) (EnvelopePage, error) {
+	defer c.exclusive()()
+
 	c.logger.Debug("searching", "folder", folder)
 
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
@@ -1085,66 +1154,83 @@ func (w *threadWalk) full() bool {
 // does not carry. The version before this fetched every hit in full,
 // attachments included, and did it once per search that matched.
 func (w *threadWalk) expand(ctx context.Context, folders, frontier []string) ([]string, error) {
-	c := w.client
 	var next []string
 
 	for _, folder := range folders {
 		if w.skipped[folder] {
 			continue
 		}
+		found, err := w.expandFolder(ctx, folder, frontier)
+		if err != nil {
+			return nil, err
+		}
+		next = append(next, found...)
+		if w.stopped {
+			break
+		}
+	}
+	return next, nil
+}
+
+// expandFolder is expand for one folder. It is one operation on the
+// connection: the folder stays the selected one for all of its searches.
+func (w *threadWalk) expandFolder(ctx context.Context, folder string, frontier []string) ([]string, error) {
+	c := w.client
+	defer c.exclusive()()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if _, err := c.client.Select(folder, nil).Wait(); err != nil {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			w.skipped[folder] = true
-			if w.named || !isNoSuchMailbox(err) {
-				w.warn("folder %q could not be searched: %v", folder, err)
-			}
-			continue
+		w.skipped[folder] = true
+		if w.named || !isNoSuchMailbox(err) {
+			w.warn("folder %q could not be searched: %v", folder, err)
+		}
+		return nil, nil
+	}
+
+	var next []string
+	for _, id := range frontier {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if w.searches+threadSearchesPerID > w.opts.MaxSearches {
+			w.stopped = true
+			w.warn("the search for more messages stopped after %d searches; there may be more", w.opts.MaxSearches)
+			return next, nil
 		}
 
-		for _, id := range frontier {
+		candidates, err := c.searchThreadHeaders(folder, id, &w.searches)
+		if err != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if w.searches+threadSearchesPerID > w.opts.MaxSearches {
-				w.stopped = true
-				w.warn("the search for more messages stopped after %d searches; there may be more", w.opts.MaxSearches)
+			// One failure is enough to know the folder's answers cannot be
+			// relied on; asking again for every identifier would only say
+			// so that many times.
+			w.skipped[folder] = true
+			w.warn("folder %q could not be searched: %v", folder, err)
+			return next, nil
+		}
+
+		for _, cand := range candidates {
+			// Without an identifier there is nothing to key the message by
+			// and nothing to expand from, so it cannot take part.
+			if cand.messageID == "" {
+				continue
+			}
+			if _, already := w.found[cand.messageID]; already {
+				continue
+			}
+			if w.full() {
 				return next, nil
 			}
 
-			candidates, err := c.searchThreadHeaders(folder, id, &w.searches)
-			if err != nil {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				// One failure is enough to know the folder's answers
-				// cannot be relied on; asking again for every identifier
-				// would only say so that many times.
-				w.skipped[folder] = true
-				w.warn("folder %q could not be searched: %v", folder, err)
-				break
-			}
-
-			for _, cand := range candidates {
-				// Without an identifier there is nothing to key the message
-				// by and nothing to expand from, so it cannot take part.
-				if cand.messageID == "" {
-					continue
-				}
-				if _, already := w.found[cand.messageID]; already {
-					continue
-				}
-				if w.full() {
-					return next, nil
-				}
-
-				w.add(cand.messageID, threadMember{folder: folder, uid: cand.uid, size: cand.size})
-				next = append(next, w.identifiers(cand.messageID, nil, cand.references)...)
-			}
+			w.add(cand.messageID, threadMember{folder: folder, uid: cand.uid, size: cand.size})
+			next = append(next, w.identifiers(cand.messageID, nil, cand.references)...)
 		}
 	}
 	return next, nil
