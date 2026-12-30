@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"mime"
 	"net"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-message/charset"
 )
 
 type IMAPClient struct {
@@ -44,7 +46,15 @@ func (c *IMAPClient) Connect(ctx context.Context) error {
 	// handshake too.
 	release := closeOnCancel(ctx, conn)
 
-	opts := &imapclient.Options{TLSConfig: tlsConfigFor(host)}
+	opts := &imapclient.Options{
+		TLSConfig: tlsConfigFor(host),
+		// The server hands envelope fields over still in RFC 2047 form and
+		// the client decodes them. Its default decoder knows UTF-8, Latin-1
+		// and ASCII only; this one adds the charsets older mail is written
+		// in, windows-1252 and the rest of ISO-8859 among them, so those
+		// subjects and names are not shown as raw encoded words.
+		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
+	}
 	var client *imapclient.Client
 	if c.config.IMAPEncryption == "starttls" {
 		client, err = imapclient.NewStartTLS(conn, opts)

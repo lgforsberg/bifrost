@@ -388,3 +388,41 @@ func TestAppendMessage_ARefusedAppendDoesNotHangTheClient(t *testing.T) {
 		t.Errorf("error = %v, want the server's refusal", err)
 	}
 }
+
+// Headers arrive from the server still in their encoded-word form, and the
+// client decodes them. Mail from older Windows and Western European systems
+// uses charsets the standard library does not know, and without help the
+// subject and sender of such mail were shown raw.
+//
+// The test server is more helpful than a real one: it decodes headers itself
+// before building the envelope. So the words here are wrapped once more, in
+// UTF-8, and what the server sends after its own decoding is the windows-1252
+// and ISO-8859-15 encoded words a real server would have passed through.
+func TestListEnvelopes_DecodesLegacyCharsets(t *testing.T) {
+	client, _ := newTestIMAPClient(t, AccountConfig{})
+	ctx := context.Background()
+
+	onTheWire := func(encodedWord string) string {
+		escaped := strings.NewReplacer("=", "=3D", "?", "=3F", "_", "=5F").Replace(encodedWord)
+		return "=?utf-8?Q?" + escaped + "?="
+	}
+	raw := "From: " + onTheWire("=?ISO-8859-15?Q?J=FCrgen_M=FCller?=") + " <jurgen@example.org>\r\n" +
+		"To: " + testIMAPUser + "\r\n" +
+		"Subject: " + onTheWire("=?windows-1252?Q?Caf=E9_=96_=8010?=") + "\r\n" +
+		"\r\nBody\r\n"
+	appendRawTestMessage(t, client, "INBOX", raw, nil)
+
+	envelopes, err := client.ListEnvelopes(ctx, "INBOX", 10, 0)
+	if err != nil {
+		t.Fatalf("ListEnvelopes: %v", err)
+	}
+	if len(envelopes) != 1 {
+		t.Fatalf("listed %d messages, want 1", len(envelopes))
+	}
+	if want := "Café – €10"; envelopes[0].Subject != want {
+		t.Errorf("subject = %q, want %q", envelopes[0].Subject, want)
+	}
+	if want := "Jürgen Müller"; envelopes[0].From.Name != want {
+		t.Errorf("sender = %q, want %q", envelopes[0].From.Name, want)
+	}
+}
