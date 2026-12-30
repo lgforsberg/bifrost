@@ -1039,6 +1039,35 @@ func (c *IMAPClient) FindSpecialFolder(ctx context.Context, attr string) (string
 	return "", fmt.Errorf("special folder %s: %w", attr, ErrNotFound)
 }
 
+// DraftsFolder names the folder drafts are kept in: the configured override,
+// else the folder the server marks as \Drafts or lists under a conventional
+// name, else "Drafts" for a server that has none yet.
+//
+// Only a server that answered and named no drafts folder gets the
+// conventional name. A LIST that failed is returned as the error it is: on
+// an account whose drafts are in "Utkast" or "Entwürfe", "Drafts" may be an
+// unrelated folder holding other messages under the same UIDs.
+//
+// Look it up once and use that name for everything done to one draft, so
+// that what was listed or checked and what is then sent or removed are in
+// the same folder. SendDraftOptions.Folder takes it.
+func (c *IMAPClient) DraftsFolder(ctx context.Context) (string, error) {
+	return c.specialFolderOr(ctx, "\\Drafts", "Drafts")
+}
+
+// specialFolderOr is FindSpecialFolder with a name to use when the server has
+// no such folder. Any other failure to find out is passed on.
+func (c *IMAPClient) specialFolderOr(ctx context.Context, attr, fallback string) (string, error) {
+	folder, err := c.FindSpecialFolder(ctx, attr)
+	if errors.Is(err, ErrNotFound) {
+		return fallback, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("finding the %s folder: %w", attr, err)
+	}
+	return folder, nil
+}
+
 // specialFolderFallbacks lists conventional names to try when the server does
 // not advertise the attribute, in preference order.
 var specialFolderFallbacks = map[string][]string{

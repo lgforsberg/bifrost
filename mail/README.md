@@ -323,9 +323,12 @@ func (c *IMAPClient) DeleteFolder(ctx context.Context, name string) error
 func (c *IMAPClient) FolderExists(ctx context.Context, name string) (bool, error)
 func (c *IMAPClient) EnsureFolder(ctx context.Context, name string) error
 func (c *IMAPClient) FindSpecialFolder(ctx context.Context, attr string) (string, error)
+func (c *IMAPClient) DraftsFolder(ctx context.Context) (string, error)
 ```
 
 `FindSpecialFolder` looks up server-advertised special-use folders by attribute (e.g. `\\Archive`, `\\Sent`, `\\Drafts`, `\\Trash`). What the server advertises wins; conventional English names are only tried when it advertises nothing, since they are wrong on a localized account.
+
+`DraftsFolder` names the folder drafts are kept in: the override, else what the server advertises or lists under a conventional name, else `Drafts` for a server that has none yet. A LIST that fails is returned as an error and never answered with a guess, because on an account whose drafts are in `Utkast` a folder called `Drafts` can be an unrelated one holding other messages under the same UIDs. `SaveDraft`, `TrashMessages` and `Archive` follow the same rule for the folder they file in. Look the folder up once and use that name for everything done to one draft.
 
 ---
 
@@ -404,7 +407,17 @@ When keywords are given, `SaveDraft` reads the saved draft's flags back and chec
 type SendDraftOptions struct {
     SaveToSent bool // file a copy in Sent after delivery
     Force      bool // send even if the draft is marked KeywordPendingApproval
+    Folder     string // where the draft is; empty means DraftsFolder, looked up now
 }
+```
+
+The approval check, the message that is sent and the draft that is removed all use one folder. A caller that lists drafts or checks one before sending passes the folder it used as `Folder`, so that the draft it looked at is the one that goes:
+
+```go
+drafts, err := client.DraftsFolder(ctx)
+// ... show the draft at uid in drafts, let someone approve it ...
+res, err := mail.SendDraftWithOptions(ctx, account, client, uid,
+    mail.SendDraftOptions{SaveToSent: true, Force: true, Folder: drafts}, logger)
 ```
 
 Two kinds of draft are refused before anything is delivered, and are left where they are:

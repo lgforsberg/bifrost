@@ -40,15 +40,12 @@ func Draft(g *cmdutil.GlobalFlags, args []string) error {
 }
 
 // draftsFolderFor names the Drafts folder, falling back to the conventional
-// name when the server advertises nothing. The fallback is not created here:
-// every caller is about to act on a draft that is supposed to exist already,
-// so an empty guess failing is the right outcome.
-func draftsFolderFor(g *cmdutil.GlobalFlags, client *mail.IMAPClient) string {
-	folder, err := client.FindSpecialFolder(g.Ctx, "\\Drafts")
-	if err != nil {
-		return "Drafts"
-	}
-	return folder
+// name when the server has none. The fallback is not created here: every
+// caller is about to act on a draft that is supposed to exist already, so an
+// empty guess failing is the right outcome. A server that could not be asked
+// is an error, since the conventional name might then be some other folder.
+func draftsFolderFor(g *cmdutil.GlobalFlags, client *mail.IMAPClient) (string, error) {
+	return client.DraftsFolder(g.Ctx)
 }
 
 // draftContent is the flag set that describes a draft's contents. `save` and
@@ -216,7 +213,10 @@ func draftUpdate(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	defer client.Close()
 
-	folder := draftsFolderFor(g, client)
+	folder, err := draftsFolderFor(g, client)
+	if err != nil {
+		return err
+	}
 
 	// Reading the old draft's flags settles two things before anything is
 	// written: that there is a draft at that UID to replace, and whether it
@@ -304,7 +304,10 @@ func draftList(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	defer client.Close()
 
-	draftsFolder := draftsFolderFor(g, client)
+	draftsFolder, err := draftsFolderFor(g, client)
+	if err != nil {
+		return err
+	}
 
 	envelopes, err := client.ListEnvelopes(g.Ctx, draftsFolder, *limit, *offset)
 	if err != nil {
@@ -367,11 +370,16 @@ func draftSend(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	defer client.Close()
 
+	draftsFolder, err := draftsFolderFor(g, client)
+	if err != nil {
+		return err
+	}
+
 	// The library holds a pending draft back, on the flags it reads with the
 	// draft itself. What is added here is what to do about it.
 	saveToSent := g.Config.Defaults.SaveToSent && !*noSave
 	res, err := mail.SendDraftWithOptions(g.Ctx, *acct, client, uids[0],
-		mail.SendDraftOptions{SaveToSent: saveToSent, Force: *force}, g.Logger)
+		mail.SendDraftOptions{SaveToSent: saveToSent, Force: *force, Folder: draftsFolder}, g.Logger)
 	if errors.Is(err, mail.ErrPendingApproval) {
 		return fmt.Errorf(
 			"draft %d is awaiting approval: run 'draft approve %d' first, or 'draft send --force %d': %w",
@@ -400,7 +408,10 @@ func draftApprove(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	defer client.Close()
 
-	draftsFolder := draftsFolderFor(g, client)
+	draftsFolder, err := draftsFolderFor(g, client)
+	if err != nil {
+		return err
+	}
 
 	// Fetched first so approving a UID that is not there fails rather than
 	// reporting success for a message that does not exist: STORE against a
@@ -443,7 +454,10 @@ func draftDelete(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	defer client.Close()
 
-	draftsFolder := draftsFolderFor(g, client)
+	draftsFolder, err := draftsFolderFor(g, client)
+	if err != nil {
+		return err
+	}
 
 	// Same bargain as the delete command: an unsent draft is work, and losing
 	// it to a mistyped UID should be recoverable.

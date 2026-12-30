@@ -13,7 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/emersion/go-imap/v2"
 
 	"github.com/lgforsberg/bifrost/internal/cmdutil"
 	"github.com/lgforsberg/bifrost/internal/config"
@@ -1503,5 +1506,69 @@ func TestDraftUpdate_KeepsTheOldDraftWhenTheKeywordIsNotKept(t *testing.T) {
 	drafts := cli.decodeArray(t)
 	if len(drafts) != 1 || drafts[0]["subject"] != "First" {
 		t.Errorf("Drafts = %v, want the first draft alone", drafts)
+	}
+}
+
+// On an account whose drafts are in "Utkast", a folder called "Drafts" is
+// just a folder. When the server cannot say which is which, the draft
+// commands stop instead of acting on whatever has that UID in "Drafts".
+func TestDraft_AFailedListIsNotAReasonToGuess(t *testing.T) {
+	var listFails atomic.Bool
+	cli := newTestCLIWithHooks(t, testimap.Hooks{
+		Listing: []imap.ListData{
+			{Mailbox: "INBOX", Delim: '/'},
+			{Mailbox: "Utkast", Delim: '/', Attrs: []imap.MailboxAttr{imap.MailboxAttrDrafts}},
+			{Mailbox: "Drafts", Delim: '/'},
+		},
+		RefuseList: listFails.Load,
+	})
+	for _, name := range []string{"Utkast", "Drafts"} {
+		if err := cli.srv.User.Create(name, nil); err != nil {
+			t.Fatalf("creating %s: %v", name, err)
+		}
+	}
+	if err := Draft(cli.g, []string{"save", "--approval", "--to", "boss@example.com", "--subject", "The real draft", "--body", "Text"}); err != nil {
+		t.Fatalf("draft save --approval: %v", err)
+	}
+	if uid := cli.decodeObject(t)["uid"]; uid != float64(1) {
+		t.Fatalf("the draft got uid %v, want 1", uid)
+	}
+	// Something else with the same UID, in the folder a guess would land on.
+	if uid := cli.seedRaw(t, "Drafts", "From: a@example.com\r\nTo: b@example.com\r\nSubject: Something else\r\n\r\nText\r\n"); uid != 1 {
+		t.Fatalf("the other message got uid %d, want 1", uid)
+	}
+
+	listFails.Store(true)
+	for _, args := range [][]string{
+		{"approve", "1"},
+		{"send", "--force", "1"},
+		{"delete", "--permanent", "1"},
+		{"update", "--to", "boss@example.com", "--subject", "Revised", "--body", "Text", "1"},
+		{"list"},
+	} {
+		cli.out.Reset()
+		err := Draft(cli.g, args)
+		if err == nil {
+			t.Errorf("draft %s went ahead without knowing where the drafts are: %s", args[0], cli.out.String())
+		}
+		if errors.Is(err, mail.ErrNotFound) {
+			t.Errorf("draft %s: error %v reads as a missing draft", args[0], err)
+		}
+	}
+	listFails.Store(false)
+
+	cli.out.Reset()
+	if err := Search(cli.g, []string{"--folder", "Utkast", "--keyword", "$PendingApproval"}); err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if waiting := cli.decodeArray(t); len(waiting) != 1 {
+		t.Errorf("%d drafts awaiting approval in Utkast, want 1", len(waiting))
+	}
+	cli.out.Reset()
+	if err := Inbox(cli.g, []string{"--folder", "Drafts"}); err != nil {
+		t.Fatalf("listing Drafts: %v", err)
+	}
+	if other := cli.decodeArray(t); len(other) != 1 || other[0]["subject"] != "Something else" {
+		t.Errorf("Drafts = %v, want the other message untouched", other)
 	}
 }

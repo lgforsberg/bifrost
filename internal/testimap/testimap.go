@@ -51,6 +51,11 @@ type Hooks struct {
 	// larger one is refused before the server asks for its bytes.
 	AppendLimit uint32
 
+	// RefuseList, when set and returning true, fails LIST. A test flips it
+	// part way through to stand in for a server that answered a moment ago
+	// and now does not.
+	RefuseList func() bool
+
 	// DropKeywords makes APPEND store a message without the keywords it
 	// was given, keeping only the system flags. A server that does not
 	// allow new keywords does this, and says the append went well.
@@ -128,6 +133,9 @@ type hookedSession struct {
 var _ imapserver.SessionIMAP4rev2 = (*hookedSession)(nil)
 
 func (s *hookedSession) List(w *imapserver.ListWriter, ref string, patterns []string, options *imap.ListOptions) error {
+	if s.hooks.RefuseList != nil && s.hooks.RefuseList() {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "Temporary failure, try again"}
+	}
 	if s.hooks.Listing == nil {
 		return s.UserSession.List(w, ref, patterns, options)
 	}

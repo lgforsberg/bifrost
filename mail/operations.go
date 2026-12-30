@@ -2,6 +2,7 @@ package mail
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -215,8 +216,15 @@ func Archive(ctx context.Context, imap *IMAPClient, folder string, uids []uint32
 func resolveOrCreate(ctx context.Context, imap *IMAPClient, attr, fallback string) (string, error) {
 	name := imap.config.SpecialFolderOverride(attr)
 	if name == "" {
-		if resolved, err := imap.FindSpecialFolder(ctx, attr); err == nil {
+		resolved, err := imap.FindSpecialFolder(ctx, attr)
+		if err == nil {
 			return resolved, nil
+		}
+		// The fallback is for a server that has no such folder. One that
+		// could not be asked may well have it under another name, and
+		// creating a second one beside it files mail where nobody looks.
+		if !errors.Is(err, ErrNotFound) {
+			return "", fmt.Errorf("finding the %s folder: %w", attr, err)
 		}
 		name = fallback
 	}
@@ -355,6 +363,12 @@ type SendDraftOptions struct {
 	// when approval is the reason for sending, or when the caller has
 	// decided that none is needed.
 	Force bool
+
+	// Folder is the folder the draft is in. Empty means the account's
+	// drafts folder, looked up now. A caller that has already looked it up,
+	// to list the drafts or to check one, passes the same name here so that
+	// what it looked at and what is sent cannot be in different folders.
+	Folder string
 }
 
 // SendDraft delivers a draft and files a copy in Sent. Use
@@ -376,9 +390,14 @@ func SendDraft(ctx context.Context, account AccountConfig, imap *IMAPClient, uid
 // message has gone out either way, and failing the call would invite a retry
 // and a second copy.
 func SendDraftWithOptions(ctx context.Context, account AccountConfig, imap *IMAPClient, uid uint32, sendOpts SendDraftOptions, logger *slog.Logger) (SendResult, error) {
-	draftsFolder, err := imap.FindSpecialFolder(ctx, "\\Drafts")
-	if err != nil {
-		draftsFolder = "Drafts"
+	// One folder for everything that follows: the approval check, the
+	// message that is sent, and the draft that is removed.
+	draftsFolder := sendOpts.Folder
+	if draftsFolder == "" {
+		var err error
+		if draftsFolder, err = imap.DraftsFolder(ctx); err != nil {
+			return SendResult{}, err
+		}
 	}
 
 	msg, err := imap.FetchMessage(ctx, draftsFolder, uid, true)
