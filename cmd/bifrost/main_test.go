@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/lgforsberg/bifrost/internal/cmdutil"
+	"github.com/lgforsberg/bifrost/internal/config"
 	"github.com/lgforsberg/bifrost/mail"
 )
 
@@ -393,5 +396,42 @@ func TestParseGlobalFlags_Timeout(t *testing.T) {
 				t.Errorf("timeout = %v, want %v", g.Timeout, tt.want)
 			}
 		})
+	}
+}
+
+// What a token command printed when it failed is shown to someone who asked
+// for verbose output, and to nobody else: not on stderr, and not in the error
+// that is reported, which is what a caller stores.
+func TestPrintDiagnostics_TokenCommandOutputOnlyWhenVerbose(t *testing.T) {
+	const secret = "ya29.sentinel-do-not-print"
+	err := fmt.Errorf("login as user@example.com: getting an access token: %w",
+		&config.TokenCommandError{Command: "token-helper", Output: "refresh failed for " + secret})
+
+	for _, verbose := range []bool{false, true} {
+		var stderr bytes.Buffer
+		g := &cmdutil.GlobalFlags{Verbose: verbose, Stderr: &stderr, Ctx: context.Background()}
+
+		printDiagnostics(g, err)
+		code, _, reported := classifyError(g, err)
+
+		if code != "AUTH_FAILED" {
+			t.Errorf("verbose=%v: code = %s, want AUTH_FAILED", verbose, code)
+		}
+		if strings.Contains(reported.Error(), secret) {
+			t.Errorf("verbose=%v: the reported error repeats the helper's output: %v", verbose, reported)
+		}
+		if got := strings.Contains(stderr.String(), secret); got != verbose {
+			t.Errorf("verbose=%v: stderr %q", verbose, stderr.String())
+		}
+	}
+}
+
+// Nothing is printed for an error that holds nothing back.
+func TestPrintDiagnostics_QuietForOtherErrors(t *testing.T) {
+	var stderr bytes.Buffer
+	g := &cmdutil.GlobalFlags{Verbose: true, Stderr: &stderr}
+	printDiagnostics(g, fmt.Errorf("dial: %w", mail.ErrConnectionFailed))
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want nothing", stderr.String())
 	}
 }

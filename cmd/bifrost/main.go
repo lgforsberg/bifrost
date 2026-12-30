@@ -341,6 +341,7 @@ func handleError(g *cmdutil.GlobalFlags, err error) {
 		os.Exit(0)
 	}
 
+	printDiagnostics(g, err)
 	code, exitCode, err := classifyError(g, err)
 
 	if g.JSON {
@@ -355,6 +356,21 @@ func handleError(g *cmdutil.GlobalFlags, err error) {
 		fmt.Fprintf(g.Err(), "error: %s\n", output.Text(err.Error()))
 	}
 	os.Exit(exitCode)
+}
+
+// printDiagnostics writes, under --verbose, what an error holds back from
+// its own text. So far that is one thing: what a failing token command
+// printed. It may contain a credential, which is why it is not in the error,
+// which is what gets stored and passed along. Someone who asked for verbose
+// output is looking at the terminal and wants the reason.
+func printDiagnostics(g *cmdutil.GlobalFlags, err error) {
+	if !g.Verbose {
+		return
+	}
+	var helper *config.TokenCommandError
+	if errors.As(err, &helper) && helper.Output != "" {
+		fmt.Fprintf(g.Err(), "token command %s printed:\n%s\n", output.Line(helper.Command), output.Text(helper.Output))
+	}
 }
 
 // classifyError maps an error to the code and exit status the CLI reports for

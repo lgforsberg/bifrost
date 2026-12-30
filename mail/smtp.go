@@ -22,10 +22,12 @@ func SmtpDeliver(ctx context.Context, config AccountConfig, from string, compose
 	addr := net.JoinHostPort(host, strconv.Itoa(config.SMTPPort))
 	username := config.EffectiveUsername()
 
+	// How many recipients, never which. A verbose log outlives the command,
+	// and this list includes the blind copies.
 	logger.Debug("delivering via SMTP",
 		"addr", addr,
 		"from", from,
-		"recipients", recipients,
+		"recipients", len(recipients),
 		"encryption", config.SMTPEncryption,
 		"size", len(composedMsg),
 	)
@@ -91,7 +93,7 @@ func SmtpDeliver(ctx context.Context, config AccountConfig, from string, compose
 		logger.Debug("SMTP quit failed after the message was accepted", "err", err)
 	}
 
-	logger.Debug("SMTP delivery complete", "recipients", recipients)
+	logger.Debug("SMTP delivery complete", "recipients", len(recipients))
 	return nil
 }
 

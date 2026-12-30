@@ -37,9 +37,9 @@ func TestTokenCommandSource(t *testing.T) {
 			want: "from-argv",
 		},
 		{
-			name:      "a failing command reports what it said",
-			argv:      []string{"sh", "-c", "echo 'refresh token expired' >&2; exit 1"},
-			wantErr:   "refresh token expired",
+			name:      "a failing command reports how it ended",
+			argv:      []string{"sh", "-c", "echo 'refresh token expired' >&2; exit 3"},
+			wantErr:   "exit status 3",
 			wantIsErr: mail.ErrAuthFailed,
 		},
 		{
@@ -275,4 +275,52 @@ func writeTestConfig(t *testing.T, contents string) string {
 		t.Fatalf("writing the test config: %v", err)
 	}
 	return path
+}
+
+// What a helper prints when it fails is its own business, and helpers have
+// been known to print the token they could not refresh, or the request that
+// carried it. The error is what ends up on stderr, in JSON and in logs, so it
+// says that there are diagnostics and does not repeat them. They are kept
+// beside it for whoever asks.
+func TestTokenCommandSource_DiagnosticsStayOutOfTheError(t *testing.T) {
+	const secret = "ya29.sentinel-do-not-print"
+
+	cases := map[string][]string{
+		"a failing helper":          {"sh", "-c", "echo 'refresh failed for token " + secret + "' >&2; exit 1"},
+		"a helper printing nothing": {"sh", "-c", "echo 'no token; tried " + secret + "' >&2"},
+	}
+	for name, argv := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := tokenCommandSource(argv, 10*time.Second)(context.Background())
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("the error repeats what the helper printed: %v", err)
+			}
+			if !strings.Contains(err.Error(), "--verbose") {
+				t.Errorf("the error does not say how to see the diagnostics: %v", err)
+			}
+			if !errors.Is(err, mail.ErrAuthFailed) {
+				t.Errorf("error = %v, want one wrapping ErrAuthFailed", err)
+			}
+
+			var failure *TokenCommandError
+			if !errors.As(err, &failure) {
+				t.Fatalf("error = %v, want a *TokenCommandError", err)
+			}
+			if !strings.Contains(failure.Output, secret) {
+				t.Errorf("Output = %q, want what the helper printed", failure.Output)
+			}
+		})
+	}
+}
+
+// A helper that failed without a word gets no pointer to diagnostics that do
+// not exist.
+func TestTokenCommandSource_NoDiagnosticsNoHint(t *testing.T) {
+	_, err := tokenCommandSource([]string{"sh", "-c", "exit 1"}, 10*time.Second)(context.Background())
+	if err == nil || strings.Contains(err.Error(), "--verbose") {
+		t.Errorf("error = %v, want one that does not point at --verbose", err)
+	}
 }

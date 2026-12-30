@@ -18,10 +18,48 @@ import (
 // neither may a helper it runs.
 const defaultTokenTimeout = 30 * time.Second
 
-// maxStderrDetail caps how much of a failing helper's diagnostics we repeat.
-// Enough to carry a real message, not enough to bury the error under a stack
+// maxStderrDetail caps how much of a failing helper's diagnostics is kept.
+// Enough to carry a real message, not enough to bury the reader under a stack
 // trace or a usage screen.
 const maxStderrDetail = 500
+
+// TokenCommandError is a token command that ran and gave no usable token.
+//
+// What the helper wrote to its standard error is kept in Output and is not
+// part of the error's text. A helper's diagnostics are its own, and they have
+// been known to include the token that would not refresh or the request that
+// carried it. The error's text goes wherever errors go: stderr, the JSON a
+// caller stores, an agent's transcript. Output is for someone who asks, which
+// on the command line is --verbose.
+type TokenCommandError struct {
+	// Command is the program that was run.
+	Command string
+	// Output is what it wrote to standard error, trimmed and capped.
+	Output string
+
+	reason string
+	cause  error
+}
+
+func (e *TokenCommandError) Error() string {
+	msg := "token command " + e.Command + " " + e.reason
+	if e.cause != nil {
+		msg += ": " + e.cause.Error()
+	}
+	if e.Output != "" {
+		msg += " (it printed diagnostics, which --verbose shows)"
+	}
+	return msg
+}
+
+// Unwrap makes the error an authentication failure, and whatever the run
+// itself failed with.
+func (e *TokenCommandError) Unwrap() []error {
+	if e.cause != nil {
+		return []error{e.cause, mail.ErrAuthFailed}
+	}
+	return []error{mail.ErrAuthFailed}
+}
 
 // tokenCommandSource returns a TokenSource that runs argv and reads an access
 // token from its standard output.
@@ -62,14 +100,12 @@ func tokenCommandSource(argv []string, timeout time.Duration) mail.TokenSource {
 				return "", fmt.Errorf("token command %s did not finish within %s: %w",
 					name, timeout, mail.ErrAuthFailed)
 			}
-			return "", fmt.Errorf("token command %s failed: %w%s: %w",
-				name, err, stderrDetail(stderr.String()), mail.ErrAuthFailed)
+			return "", &TokenCommandError{Command: name, Output: stderrDetail(stderr.String()), reason: "failed", cause: err}
 		}
 
 		token := strings.TrimSpace(stdout.String())
 		if token == "" {
-			return "", fmt.Errorf("token command %s printed no token%s: %w",
-				name, stderrDetail(stderr.String()), mail.ErrAuthFailed)
+			return "", &TokenCommandError{Command: name, Output: stderrDetail(stderr.String()), reason: "printed no token"}
 		}
 		// A helper that prints a banner, or the whole JSON token response,
 		// would otherwise send the lot as a credential and get back a
@@ -82,17 +118,14 @@ func tokenCommandSource(argv []string, timeout time.Duration) mail.TokenSource {
 	}
 }
 
-// stderrDetail formats a helper's diagnostics for inclusion in an error,
-// returning "" when it said nothing.
+// stderrDetail is a helper's diagnostics as they are kept: trimmed, and cut
+// off where they stop being a message.
 func stderrDetail(s string) string {
 	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
 	if len(s) > maxStderrDetail {
 		s = s[:maxStderrDetail] + "..."
 	}
-	return " (" + strings.ReplaceAll(s, "\n", "; ") + ")"
+	return s
 }
 
 // validateAuth checks that an account's authentication settings make sense
