@@ -238,6 +238,12 @@ Each method that talks to the server holds the connection for that long, and a c
 
 `Close` does not wait for a call in progress on another goroutine.
 
+### Contexts
+
+Every method takes a context and returns its error, `context.Canceled` or `context.DeadlineExceeded`, without sending anything when it is already done. A method that changes mail in more than one step looks again before each step: a delete or a flag change that is cancelled after its folder was selected changes nothing, and a move on a server without `MOVE` that is cancelled after the copy does not go on to remove the originals, and says that the messages are in both folders. The one place it does not look is between marking messages `\Deleted` and expunging them, where stopping would leave them to be removed by the next client that expunges.
+
+A command that has been sent is waited for, so the context of a single call does not interrupt a server that is slow to answer. Two things do: the account's `Timeout`, which bounds every read and write, and the context given to `Connect`, which drops the connection when it ends.
+
 ### Listing
 
 ```go

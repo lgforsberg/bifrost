@@ -341,7 +341,7 @@ func SaveDraft(ctx context.Context, imap *IMAPClient, opts SendOptions, keywords
 	}
 	if uid == 0 {
 		// The draft is saved; failing to find it is not a failure to save it.
-		found, err := imap.findByMessageID(draftsFolder, opts.MessageID)
+		found, err := imap.findByMessageID(ctx, draftsFolder, opts.MessageID)
 		if err != nil {
 			imap.logger.Debug("looking up the saved draft", "folder", draftsFolder, "error", err)
 		} else {

@@ -138,8 +138,9 @@ func classifyIMAPAuthError(username string, err error, detail string) error {
 	return fmt.Errorf("login as %s: %w: %w", username, err, ErrAuthFailed)
 }
 
-// exclusive makes the caller the only operation on the connection until the
-// function it returns is called.
+// begin starts one operation on the connection: it refuses a context that is
+// already done, and makes the caller the only operation on the connection
+// until the function it returns is called.
 //
 // A connection has one selected mailbox, and UIDs mean something only inside
 // it. An operation is therefore a SELECT and the commands that follow it,
@@ -148,12 +149,26 @@ func classifyIMAPAuthError(username string, err error, detail string) error {
 // UIDs are other messages. The IMAP library serializes single commands, which
 // does not prevent that.
 //
-// Every method that sends commands holds this for as long as it needs the
-// mailbox it selected. Methods that only call other methods do not, and must
-// not: the lock is not reentrant.
-func (c *IMAPClient) exclusive() (done func()) {
+// Every method that sends commands calls this first and holds the connection
+// for as long as it needs the mailbox it selected. Methods that only call
+// other methods do not, and must not: the lock is not reentrant.
+//
+// The context is consulted here and again before each later step that
+// changes something, not while a command is in flight: a command that has
+// been sent is waited for, so that what is reported is what happened. What
+// bounds a server that stops answering is the account's timeout, and the
+// context given to Connect, which drops the connection when it ends.
+func (c *IMAPClient) begin(ctx context.Context) (done func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.op.Lock()
-	return c.op.Unlock
+	// The wait for another call may have outlasted the caller's patience.
+	if err := ctx.Err(); err != nil {
+		c.op.Unlock()
+		return nil, err
+	}
+	return c.op.Unlock, nil
 }
 
 // Close logs out and closes the connection. It does not wait for an
@@ -174,7 +189,11 @@ func (c *IMAPClient) Close() error {
 }
 
 func (c *IMAPClient) ListFolders(ctx context.Context) ([]Folder, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 
 	c.logger.Debug("listing folders")
 	mailboxes, err := c.client.List("", "*", nil).Collect()
@@ -209,7 +228,11 @@ func (c *IMAPClient) ListEnvelopes(ctx context.Context, folder string, limit, of
 // SELECT reports anyway. Without it a caller cannot tell a full page from the
 // last one.
 func (c *IMAPClient) ListEnvelopePage(ctx context.Context, folder string, limit, offset int) (EnvelopePage, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return EnvelopePage{}, err
+	}
+	defer done()
 
 	c.logger.Debug("listing envelopes", "folder", folder, "limit", limit, "offset", offset)
 
@@ -265,7 +288,11 @@ func (c *IMAPClient) ListEnvelopePage(ctx context.Context, folder string, limit,
 // select the mailbox and returns no message data, so this is the cheap way to
 // ask "how many unread?" rather than listing envelopes and counting them.
 func (c *IMAPClient) FolderStatus(ctx context.Context, folder string) (FolderStatus, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return FolderStatus{}, err
+	}
+	defer done()
 
 	c.logger.Debug("reading folder status", "folder", folder)
 
@@ -292,7 +319,11 @@ func (c *IMAPClient) FolderStatus(ctx context.Context, folder string) (FolderSta
 }
 
 func (c *IMAPClient) FetchMessage(ctx context.Context, folder string, uid uint32, peek bool) (*Message, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 
 	source, env, err := c.fetchSource(ctx, folder, uid, peek)
 	if err != nil {
@@ -315,7 +346,11 @@ func (c *IMAPClient) FetchMessage(ctx context.Context, folder string, uid uint32
 // forwards whole, and when a message will not parse it is the only view that
 // cannot be wrong about what arrived.
 func (c *IMAPClient) FetchRaw(ctx context.Context, folder string, uid uint32, peek bool) ([]byte, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 
 	source, _, err := c.fetchSource(ctx, folder, uid, peek)
 	return source, err
@@ -332,6 +367,11 @@ func (c *IMAPClient) fetchSource(ctx context.Context, folder string, uid uint32,
 
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return nil, Envelope{}, fmt.Errorf("SELECT %s: %w", folder, err)
+	}
+
+	// A fetch that does not peek marks the message read, which is a change.
+	if err := ctx.Err(); err != nil {
+		return nil, Envelope{}, err
 	}
 
 	bodySection := &imap.FetchItemBodySection{
@@ -376,7 +416,11 @@ func (c *IMAPClient) fetchSource(ctx context.Context, folder string, uid uint32,
 // else in the folder happens to be marked, and stopping half way would leave
 // these messages armed for the next client that expunges.
 func (c *IMAPClient) DeleteMessages(ctx context.Context, folder string, uids []uint32) error {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 
 	c.logger.Debug("deleting messages", "folder", folder, "uids", uids)
 
@@ -391,11 +435,19 @@ func (c *IMAPClient) DeleteMessages(ctx context.Context, folder string, uids []u
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return fmt.Errorf("SELECT %s: %w", folder, err)
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("nothing in %s was deleted: %w", folder, err)
+	}
 	return c.expungeUIDs(toUIDSet(uids))
 }
 
 // expungeUIDs marks the given messages of the selected folder \Deleted and
-// expunges them and nothing else. The caller has checked for UID EXPUNGE.
+// expunges them and nothing else. The caller has checked for UID EXPUNGE, and
+// for a context that is done.
+//
+// It takes no context on purpose. Once the messages are marked, stopping is
+// the worse outcome: they would stay marked, and be removed by whichever
+// client expunges that folder next.
 func (c *IMAPClient) expungeUIDs(uidSet imap.UIDSet) error {
 	storeFlags := &imap.StoreFlags{
 		Op:     imap.StoreFlagsAdd,
@@ -410,7 +462,7 @@ func (c *IMAPClient) expungeUIDs(uidSet imap.UIDSet) error {
 	for expungeCmd.Next() != 0 {
 	}
 	if err := expungeCmd.Close(); err != nil {
-		return fmt.Errorf("UID EXPUNGE: %w", err)
+		return fmt.Errorf("the messages are marked \\Deleted but were not removed: UID EXPUNGE: %w", err)
 	}
 	return nil
 }
@@ -431,7 +483,11 @@ func (c *IMAPClient) DeleteMessage(ctx context.Context, folder string, uid uint3
 // mean a plain EXPUNGE, which removes every message in the folder that anyone
 // has marked \Deleted.
 func (c *IMAPClient) MoveMessages(ctx context.Context, uids []uint32, from, to string) error {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 
 	c.logger.Debug("moving messages", "from", from, "to", to, "uids", uids)
 
@@ -449,6 +505,10 @@ func (c *IMAPClient) MoveMessages(ctx context.Context, uids []uint32, from, to s
 		return fmt.Errorf("SELECT %s: %w", from, err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("nothing was moved out of %s: %w", from, err)
+	}
+
 	uidSet := toUIDSet(uids)
 	if hasMove {
 		if _, err := c.client.Move(uidSet, to).Wait(); err != nil {
@@ -463,6 +523,9 @@ func (c *IMAPClient) MoveMessages(ctx context.Context, uids []uint32, from, to s
 	if _, err := c.client.Copy(uidSet, to).Wait(); err != nil {
 		return fmt.Errorf("COPY to %s: %w", to, err)
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("messages were copied to %s, but the originals are still in %s: %w", to, from, err)
+	}
 	if err := c.expungeUIDs(uidSet); err != nil {
 		return fmt.Errorf("messages were copied to %s, but the originals are still in %s: %w", to, from, err)
 	}
@@ -474,7 +537,7 @@ func (c *IMAPClient) MoveMessage(ctx context.Context, uid uint32, from, to strin
 }
 
 func (c *IMAPClient) MarkReadBatch(ctx context.Context, folder string, uids []uint32) error {
-	return c.storeFlags(folder, uids, imap.StoreFlagsAdd, imap.FlagSeen)
+	return c.storeFlags(ctx, folder, uids, imap.StoreFlagsAdd, imap.FlagSeen)
 }
 
 func (c *IMAPClient) MarkRead(ctx context.Context, folder string, uid uint32) error {
@@ -482,7 +545,7 @@ func (c *IMAPClient) MarkRead(ctx context.Context, folder string, uid uint32) er
 }
 
 func (c *IMAPClient) MarkUnreadBatch(ctx context.Context, folder string, uids []uint32) error {
-	return c.storeFlags(folder, uids, imap.StoreFlagsDel, imap.FlagSeen)
+	return c.storeFlags(ctx, folder, uids, imap.StoreFlagsDel, imap.FlagSeen)
 }
 
 func (c *IMAPClient) MarkUnread(ctx context.Context, folder string, uid uint32) error {
@@ -493,30 +556,34 @@ func (c *IMAPClient) MarkUnread(ctx context.Context, folder string, uid uint32) 
 // worth coming back to. Search can already filter on it, which is what makes
 // it useful as a marker rather than just decoration.
 func (c *IMAPClient) FlagBatch(ctx context.Context, folder string, uids []uint32) error {
-	return c.storeFlags(folder, uids, imap.StoreFlagsAdd, imap.FlagFlagged)
+	return c.storeFlags(ctx, folder, uids, imap.StoreFlagsAdd, imap.FlagFlagged)
 }
 
 // UnflagBatch clears \Flagged. Clearing it where it was never set is not an
 // error, which is what IMAP does.
 func (c *IMAPClient) UnflagBatch(ctx context.Context, folder string, uids []uint32) error {
-	return c.storeFlags(folder, uids, imap.StoreFlagsDel, imap.FlagFlagged)
+	return c.storeFlags(ctx, folder, uids, imap.StoreFlagsDel, imap.FlagFlagged)
 }
 
 // AddKeyword sets an IMAP keyword such as $PendingApproval on messages.
 func (c *IMAPClient) AddKeyword(ctx context.Context, folder string, uids []uint32, keyword string) error {
-	return c.storeFlags(folder, uids, imap.StoreFlagsAdd, imap.Flag(keyword))
+	return c.storeFlags(ctx, folder, uids, imap.StoreFlagsAdd, imap.Flag(keyword))
 }
 
 // RemoveKeyword clears an IMAP keyword. Clearing one that was never set is not
 // an error, which is what IMAP does.
 func (c *IMAPClient) RemoveKeyword(ctx context.Context, folder string, uids []uint32, keyword string) error {
-	return c.storeFlags(folder, uids, imap.StoreFlagsDel, imap.Flag(keyword))
+	return c.storeFlags(ctx, folder, uids, imap.StoreFlagsDel, imap.Flag(keyword))
 }
 
 // FetchFlags reads the flags of one message without pulling its body, for
 // deciding what to do with a message rather than reading it.
 func (c *IMAPClient) FetchFlags(ctx context.Context, folder string, uid uint32) ([]string, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 
 	if err := checkUIDs(uid); err != nil {
 		return nil, err
@@ -552,7 +619,11 @@ func (c *IMAPClient) FetchFlags(ctx context.Context, folder string, uid uint32) 
 // A UID that is not in the folder, and a folder that does not exist, are
 // ErrNotFound.
 func (c *IMAPClient) MessageSize(ctx context.Context, folder string, uid uint32) (int64, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 
 	if err := checkUIDs(uid); err != nil {
 		return 0, err
@@ -577,14 +648,21 @@ func (c *IMAPClient) MessageSize(ctx context.Context, folder string, uid uint32)
 	return messages[0].RFC822Size, nil
 }
 
-func (c *IMAPClient) storeFlags(folder string, uids []uint32, op imap.StoreFlagsOp, flag imap.Flag) error {
-	defer c.exclusive()()
+func (c *IMAPClient) storeFlags(ctx context.Context, folder string, uids []uint32, op imap.StoreFlagsOp, flag imap.Flag) error {
+	done, err := c.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 
 	if err := checkUIDs(uids...); err != nil {
 		return err
 	}
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return fmt.Errorf("SELECT %s: %w", folder, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("no flags in %s were changed: %w", folder, err)
 	}
 	storeFlags := &imap.StoreFlags{
 		Op:     op,
@@ -599,7 +677,11 @@ func (c *IMAPClient) storeFlags(folder string, uids []uint32, op imap.StoreFlags
 
 // CheckUIDsExist returns which of the given UIDs actually exist in the folder.
 func (c *IMAPClient) CheckUIDsExist(ctx context.Context, folder string, uids []uint32) ([]uint32, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 
 	if err := checkUIDs(uids...); err != nil {
 		return nil, err
@@ -627,7 +709,11 @@ func (c *IMAPClient) CheckUIDsExist(ctx context.Context, folder string, uids []u
 }
 
 func (c *IMAPClient) CreateFolder(ctx context.Context, name string) error {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 
 	c.logger.Debug("creating folder", "name", name)
 	if err := c.client.Create(name, nil).Wait(); err != nil {
@@ -637,7 +723,11 @@ func (c *IMAPClient) CreateFolder(ctx context.Context, name string) error {
 }
 
 func (c *IMAPClient) RenameFolder(ctx context.Context, oldName, newName string) error {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 
 	c.logger.Debug("renaming folder", "old", oldName, "new", newName)
 	if err := c.client.Rename(oldName, newName, nil).Wait(); err != nil {
@@ -647,7 +737,11 @@ func (c *IMAPClient) RenameFolder(ctx context.Context, oldName, newName string) 
 }
 
 func (c *IMAPClient) DeleteFolder(ctx context.Context, name string) error {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 
 	c.logger.Debug("deleting folder", "name", name)
 	if err := c.client.Delete(name).Wait(); err != nil {
@@ -703,7 +797,11 @@ func isStatusResponse(err error) bool {
 // later calls on this client fail at once rather than hang, and a caller that
 // wants to carry on has to connect again.
 func (c *IMAPClient) AppendMessage(ctx context.Context, folder string, message []byte, flags []string) (uint32, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 
 	c.logger.Debug("appending message", "folder", folder, "size", len(message))
 
@@ -745,8 +843,12 @@ func (c *IMAPClient) AppendMessage(ctx context.Context, folder string, message [
 // findByMessageID returns the highest UID in folder whose Message-ID header
 // is id, or 0 when there is none. It is how a message that was just appended
 // is found again on a server that did not report its UID.
-func (c *IMAPClient) findByMessageID(folder, id string) (uint32, error) {
-	defer c.exclusive()()
+func (c *IMAPClient) findByMessageID(ctx context.Context, folder, id string) (uint32, error) {
+	done, err := c.begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return 0, fmt.Errorf("SELECT %s: %w", folder, err)
@@ -838,7 +940,11 @@ func (c *IMAPClient) SearchFoldersPage(ctx context.Context, folders []string, cr
 // a message that was imported or moved has a new UID and its old date, and
 // cutting by UID first would drop newer mail in favour of it.
 func (c *IMAPClient) SearchPage(ctx context.Context, folder string, criteria SearchCriteria) (EnvelopePage, error) {
-	defer c.exclusive()()
+	done, err := c.begin(ctx)
+	if err != nil {
+		return EnvelopePage{}, err
+	}
+	defer done()
 
 	c.logger.Debug("searching", "folder", folder)
 
@@ -1176,11 +1282,12 @@ func (w *threadWalk) expand(ctx context.Context, folders, frontier []string) ([]
 // connection: the folder stays the selected one for all of its searches.
 func (w *threadWalk) expandFolder(ctx context.Context, folder string, frontier []string) ([]string, error) {
 	c := w.client
-	defer c.exclusive()()
-
-	if err := ctx.Err(); err != nil {
+	done, err := c.begin(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer done()
+
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
