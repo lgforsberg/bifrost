@@ -441,6 +441,8 @@ bifrost send --to ADDR [--to ADDR...] --subject TEXT [--cc ADDR...] [--bcc ADDR.
 | `--attach` | No | Attachment file path (repeatable) |
 | `--no-save` | No | Don't save a copy to Sent |
 
+An address is written bare, `bob@example.com`, or with a name, `"Bob Builder <bob@example.com>"`. A recipient flag also takes several separated by commas, `--to "a@example.com, b@example.com"`, as well as being repeatable. `--from` takes one address; a name given with it replaces the account's display name. The same holds for `forward` and `draft save`/`update`, and for `--from` on `reply`. A value that is not an address is a `USAGE_ERROR` (exit 2) naming the flag and the value, raised before anything is sent or saved.
+
 JSON output: `{"status": "sent", "messageId": "uuid@your-domain.example"}`. The right hand side of the Message-ID is the sender's own domain, which is the domain RFC 5322 asks for and, unlike a hostname, tells the recipient nothing they did not already have.
 
 `reply`, `forward` and `draft send` report the same shape. When a step after delivery fails, such as filing the copy in Sent or removing a sent draft, the result gains a `warnings` array describing each one. The status stays `sent` and the exit code stays 0, because the message did go out and retrying would send it twice. In table mode those warnings go to stderr, leaving stdout clean.

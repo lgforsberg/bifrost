@@ -32,6 +32,10 @@ func Reply(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	uid := uids[0]
 
+	if _, err := parseFromFlag(mail.Address{}, *fromAddr); err != nil {
+		return err
+	}
+
 	body, htmlBody, err := bodies.Read()
 	if err != nil {
 		return err
@@ -55,8 +59,8 @@ func Reply(g *cmdutil.GlobalFlags, args []string) error {
 
 	quoteOriginal := g.Config.Defaults.QuoteReplies && !*noQuote
 	opts := mail.BuildReplyHTML(*acct, original, body, htmlBody, *all, quoteOriginal)
-	if *fromAddr != "" {
-		opts.From.Address = *fromAddr
+	if opts.From, err = parseFromFlag(opts.From, *fromAddr); err != nil {
+		return err
 	}
 	saveToSent := g.Config.Defaults.SaveToSent && !*noSave
 	res, err := mail.Send(g.Ctx, *acct, client, opts, saveToSent, g.Logger)

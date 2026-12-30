@@ -36,6 +36,14 @@ func Forward(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	uid := uids[0]
 
+	to, err := parseAddressFlags("to", toFlag)
+	if err != nil {
+		return err
+	}
+	if _, err := parseFromFlag(mail.Address{}, *fromAddr); err != nil {
+		return err
+	}
+
 	body, htmlBody, err := bodies.Read()
 	if err != nil {
 		return err
@@ -59,9 +67,9 @@ func Forward(g *cmdutil.GlobalFlags, args []string) error {
 
 	// A forward always carries the original, in both alternatives. There is
 	// no --no-quote here for that reason.
-	opts := mail.BuildForwardHTML(*acct, original, parseAddressFlags(toFlag), body, htmlBody)
-	if *fromAddr != "" {
-		opts.From.Address = *fromAddr
+	opts := mail.BuildForwardHTML(*acct, original, to, body, htmlBody)
+	if opts.From, err = parseFromFlag(opts.From, *fromAddr); err != nil {
+		return err
 	}
 	extra, err := loadAttachments(attachFlag)
 	if err != nil {

@@ -74,6 +74,22 @@ func registerDraftContent(fs *flag.FlagSet) *draftContent {
 
 // options builds the message the flags describe. Call it after fs.Parse.
 func (d *draftContent) options(g *cmdutil.GlobalFlags) (mail.SendOptions, error) {
+	to, err := parseAddressFlags("to", d.to)
+	if err != nil {
+		return mail.SendOptions{}, err
+	}
+	cc, err := parseAddressFlags("cc", d.cc)
+	if err != nil {
+		return mail.SendOptions{}, err
+	}
+	bcc, err := parseAddressFlags("bcc", d.bcc)
+	if err != nil {
+		return mail.SendOptions{}, err
+	}
+	if _, err := parseFromFlag(mail.Address{}, *d.from); err != nil {
+		return mail.SendOptions{}, err
+	}
+
 	body, htmlBody, err := d.bodies.Read()
 	if err != nil {
 		return mail.SendOptions{}, err
@@ -89,16 +105,16 @@ func (d *draftContent) options(g *cmdutil.GlobalFlags) (mail.SendOptions, error)
 		return mail.SendOptions{}, err
 	}
 
-	from := mail.Address{Name: acct.DisplayName, Address: acct.Address}
-	if *d.from != "" {
-		from.Address = *d.from
+	from, err := parseFromFlag(mail.Address{Name: acct.DisplayName, Address: acct.Address}, *d.from)
+	if err != nil {
+		return mail.SendOptions{}, err
 	}
 
 	return mail.SendOptions{
 		From:        from,
-		To:          parseAddressFlags(d.to),
-		Cc:          parseAddressFlags(d.cc),
-		Bcc:         parseAddressFlags(d.bcc),
+		To:          to,
+		Cc:          cc,
+		Bcc:         bcc,
 		Subject:     *d.subject,
 		TextBody:    body,
 		HTMLBody:    htmlBody,
