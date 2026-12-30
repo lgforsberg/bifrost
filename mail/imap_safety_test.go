@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/lgforsberg/bifrost/internal/testimap"
@@ -332,5 +334,57 @@ func TestSameFolder(t *testing.T) {
 		if got := sameFolder(tt.a, tt.b); got != tt.want {
 			t.Errorf("sameFolder(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
 		}
+	}
+}
+
+// A server may turn an APPEND down before it has taken the message, for size
+// or quota. The command has to be finished on that path too, or the
+// connection is left holding its write lock and the next thing to use it,
+// closing included, waits for ever.
+func TestAppendMessage_ARefusedAppendDoesNotHangTheClient(t *testing.T) {
+	srv := testimap.Start(t, testIMAPUser, testIMAPPass, testimap.Hooks{AppendLimit: 1024})
+	client := NewIMAPClient(AccountConfig{
+		Address:        testIMAPUser,
+		Password:       testIMAPPass,
+		IMAPHost:       srv.Host,
+		IMAPPort:       srv.Port,
+		IMAPEncryption: "none",
+	}, discardLogger())
+	ctx := context.Background()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connecting to the test server: %v", err)
+	}
+	// Closed below, inside the time limit, and not in a cleanup: a cleanup
+	// that waits on the stuck lock would hang the test it is cleaning up.
+
+	// Larger than the limit, and larger than a client may send without first
+	// being asked to, so the refusal arrives in place of the go-ahead.
+	big := "Subject: Too big\r\n\r\n" + strings.Repeat("x", 8192) + "\r\n"
+
+	appendErr := make(chan error, 1)
+	closed := make(chan struct{})
+	go func() {
+		_, err := client.AppendMessage(ctx, "INBOX", []byte(big), nil)
+		appendErr <- err
+		// Closing logs out first, which is a command like any other and
+		// has to take the lock APPEND held.
+		_ = client.Close()
+		close(closed)
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client hung after a refused APPEND")
+	}
+
+	err := <-appendErr
+	if err == nil {
+		t.Fatal("AppendMessage succeeded although the server refused the message")
+	}
+	// The caller is told what the server said, not that a write failed.
+	var refusal *imap.Error
+	if !errors.As(err, &refusal) || refusal.Code != imap.ResponseCodeTooBig {
+		t.Errorf("error = %v, want the server's refusal", err)
 	}
 }

@@ -295,7 +295,7 @@ func (c *IMAPClient) SearchFoldersPage(ctx context.Context, folders []string, cr
 
 `MoveMessages` uses the server's MOVE. Where there is none it copies, waits for the copy to succeed, and only then marks the originals `\Deleted` and expunges exactly those UIDs, so a failed copy leaves the source untouched. That last step, like `DeleteMessages`, needs UID EXPUNGE (UIDPLUS or IMAP4rev2). A server without it gets `ErrUnsupported` before anything is sent, since the alternative is a plain EXPUNGE that removes every message in the folder marked `\Deleted` by anyone.
 
-`AppendMessage` returns the server-assigned UID (via UIDPLUS). On a server that does not report one it returns 0 with a nil error, meaning saved with the UID unknown. `SaveDraft` goes one step further and looks the draft up by its Message-ID, returning 0 only if that finds nothing.
+`AppendMessage` returns the server-assigned UID (via UIDPLUS). On a server that does not report one it returns 0 with a nil error, meaning saved with the UID unknown. `SaveDraft` goes one step further and looks the draft up by its Message-ID, returning 0 only if that finds nothing. When the server refuses a message outright, over size or quota, the error carries the server's answer and the connection is closed by the IMAP library; reconnect before using the client again.
 
 UIDs start at 1. Every call that takes a UID refuses 0 with `ErrInvalidUID` before sending anything, because a 0 in a UID set reaches the server as `*`, its newest message. `CheckUIDsExist` returns the subset of UIDs that exist in the folder.
 

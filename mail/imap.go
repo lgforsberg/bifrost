@@ -589,6 +589,11 @@ func isStatusResponse(err error) bool {
 // a nil error: the message is saved, its UID is unknown. Zero is never a UID,
 // and every call here that takes one refuses it with ErrInvalidUID, so the
 // value cannot be passed on by accident.
+//
+// When the server refuses a message before taking it, the error carries the
+// server's reason, and the underlying IMAP library then drops the connection:
+// later calls on this client fail at once rather than hang, and a caller that
+// wants to carry on has to connect again.
 func (c *IMAPClient) AppendMessage(ctx context.Context, folder string, message []byte, flags []string) (uint32, error) {
 	c.logger.Debug("appending message", "folder", folder, "size", len(message))
 
@@ -602,11 +607,20 @@ func (c *IMAPClient) AppendMessage(ctx context.Context, folder string, message [
 	}
 
 	appendCmd := c.client.Append(folder, int64(len(message)), appendOpts)
-	if _, err := appendCmd.Write(message); err != nil {
-		return 0, fmt.Errorf("APPEND write: %w", err)
+
+	// Close is called whatever Write did. It is what ends the command and
+	// releases the connection's write lock; returning without it leaves
+	// every later command, the logout in Close included, waiting on a lock
+	// nobody will release. Write fails without sending anything when the
+	// server turns the message down before asking for it, over size or
+	// quota, and its error is then the server's answer.
+	_, writeErr := appendCmd.Write(message)
+	closeErr := appendCmd.Close()
+	if writeErr != nil {
+		return 0, fmt.Errorf("APPEND %s: %w", folder, writeErr)
 	}
-	if err := appendCmd.Close(); err != nil {
-		return 0, fmt.Errorf("APPEND close: %w", err)
+	if closeErr != nil {
+		return 0, fmt.Errorf("APPEND %s: %w", folder, closeErr)
 	}
 	data, err := appendCmd.Wait()
 	if err != nil {
