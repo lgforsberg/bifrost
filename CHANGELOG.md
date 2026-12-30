@@ -6,15 +6,69 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
+## [1.26.0] - 2026-12-30
 
-- The marketing site no longer ships in this repository. The live page remains
-  [bifrost-mail.com](https://bifrost-mail.com).
-- Internal task ledger (`TASKS.md`) removed. Remaining work is in
-  [GitHub Issues](https://github.com/lgforsberg/bifrost/issues).
+A data-safety release. Most of it closes ways a command could remove, replace
+or act on mail and files other than the ones it was asked about.
+
+### Fixed
+
+- A move the server refuses no longer loses the message. On a server without
+  the MOVE extension, the copy, the `\Deleted` flag and the expunge were sent
+  together, so a copy that failed, to a missing or full folder for instance,
+  was followed by the removal anyway. `MoveMessages`, and with it `move`,
+  `archive` and `delete`, now copies, waits for the copy to succeed, and only
+  then removes the originals.
+- Moving and permanently deleting never fall back to a folder-wide `EXPUNGE`.
+  Removing single messages takes `UID EXPUNGE` (UIDPLUS or IMAP4rev2). A
+  server without it is refused before anything is marked `\Deleted`, where
+  before the messages were either left armed for the next client to expunge
+  or removed along with everything else in the folder marked for deletion.
+- UID 0 is refused everywhere. On the wire a 0 in a UID set is `*`, the newest
+  message in the folder, so a zero from an unset variable or from a save that
+  returned no UID acted on mail nobody had named.
+- `draft save` and `draft update` work on servers that do not report the UID
+  of a saved message. The draft is found again by its Message-ID. If it cannot
+  be, `uid` is `null` with a warning, never `0`, and `draft update` keeps the
+  draft it was meant to replace instead of deleting it.
+- Deleting from a folder that merely looks like Trash (`trash` beside the
+  server's `Trash`) moves the mail to Trash like from anywhere else. The
+  comparison ignored case and expunged instead. `INBOX` remains the one name
+  compared without regard to case.
+- `read --save-attachments` never writes over what is already in the
+  directory. An existing file with the same name was replaced and a link was
+  written through, contrary to what the README said. Each file is now created
+  exclusively and a taken name gets a numeric suffix.
+- `--account` matches the address as written before anything looser. With two
+  accounts differing only in their plus tag, either full address selected
+  whichever was listed first. A match that fits several accounts is now an
+  error at every step.
+- An `APPEND` the server turns down, over size or quota, fails instead of
+  hanging. The command was left open on that path, which blocked every later
+  command on the connection, closing it included.
+- `config init` creates the file in one exclusive step, so it cannot write
+  through a link at the config path or race another run.
+- Subjects and sender names in `windows-1252`, `ISO-8859-15` and other
+  non-UTF-8 charsets are decoded in listings and search results. They were
+  shown as raw encoded words although the same message read correctly.
+- `reply --all` no longer fails on mail addressed to a group such as
+  `undisclosed-recipients:;`. The group markers were read as empty addresses
+  and one was offered to the SMTP server, which rejected the whole reply.
+- `reply --all` keeps recipients that differ only in a plus tag, answers a
+  repeated Reply-To address once, and on mail you sent yourself addresses the
+  people it went to rather than your own account.
 
 ### Added
 
+- `mail.ErrUnsupported`, reported by the CLI as the `UNSUPPORTED` error code,
+  for an operation the server has no safe way to carry out. Nothing has been
+  changed when it is returned.
+- `mail.ErrInvalidUID` for a UID that cannot name a message. The CLI reports
+  it as `USAGE_ERROR` with exit code 2.
+- `read --save-attachments` reports where each file went: a `savedAttachments`
+  array of `{filename, path}` in JSON, a `Saved:` line per file otherwise.
+- "Junk Mail" is recognised as the junk folder on servers that set no
+  special-use attribute.
 - CI on every push and pull request: `fmt-check`, `vet`, `test`, `build`,
   `go test -race`, and a `go mod tidy` diff check. `make fmt-check` reports what
   `make fmt` would rewrite without touching the tree.
@@ -22,6 +76,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   arm64, with checksums, via GoReleaser.
 - [`SECURITY.md`](SECURITY.md): scope, supported versions, and private
   vulnerability reporting.
+
+### Changed
+
+- `AppendMessage` documents a returned UID of 0 as "saved, UID unknown", and
+  `SaveDraft` returns 0 only when the draft cannot be found again either.
+- After a refused `APPEND` the IMAP connection is closed, and the error is the
+  server's answer rather than a write failure. Reconnect before reusing the
+  client.
+- The marketing site no longer ships in this repository. The live page remains
+  [bifrost-mail.com](https://bifrost-mail.com).
+- Internal task ledger (`TASKS.md`) removed. Remaining work is in
+  [GitHub Issues](https://github.com/lgforsberg/bifrost/issues).
 
 ## [1.25.1] - 2026-08-02
 
@@ -610,7 +676,8 @@ Initial public release of Bifrost as a standalone repository.
 - Documentation: `README.md`, `mail/README.md`, `docs/ARCHITECTURE.md`,
   `CONTRIBUTING.md`, and `AGENTS.md`.
 
-[Unreleased]: https://github.com/lgforsberg/bifrost/compare/v1.25.1...HEAD
+[Unreleased]: https://github.com/lgforsberg/bifrost/compare/v1.26.0...HEAD
+[1.26.0]: https://github.com/lgforsberg/bifrost/compare/v1.25.1...v1.26.0
 [1.25.1]: https://github.com/lgforsberg/bifrost/compare/v1.25.0...v1.25.1
 [1.25.0]: https://github.com/lgforsberg/bifrost/compare/v1.24.1...v1.25.0
 [1.24.1]: https://github.com/lgforsberg/bifrost/compare/v1.24.0...v1.24.1
