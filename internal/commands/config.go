@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -49,16 +50,29 @@ func configInit(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	cfgPath := config.ResolvePath(override)
 
-	if _, err := os.Stat(cfgPath); err == nil {
-		return fmt.Errorf("config file already exists at %s", cfgPath)
-	}
-
 	dir := filepath.Dir(cfgPath)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("creating config directory: %w", err)
 	}
 
-	if err := os.WriteFile(cfgPath, []byte(config.TemplateJSON()), 0600); err != nil {
+	// One exclusive create rather than a look followed by a write. It fails
+	// if anything is at the path, a link that points nowhere included, and
+	// leaves no moment between checking and writing for something to appear.
+	f, err := os.OpenFile(cfgPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("config file already exists at %s", cfgPath)
+	}
+	if err != nil {
+		return fmt.Errorf("creating config: %w", err)
+	}
+	_, err = f.WriteString(config.TemplateJSON())
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		// Created a moment ago by this command, so it is ours to remove; a
+		// half-written file would otherwise block the next attempt.
+		_ = os.Remove(cfgPath)
 		return fmt.Errorf("writing config: %w", err)
 	}
 

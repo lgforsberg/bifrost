@@ -96,6 +96,25 @@ func TestConfigInit_RefusesToOverwrite(t *testing.T) {
 	}
 }
 
+// A link at the config path that points at nothing yet looks absent to a
+// check and is followed by a plain write. The template, and later the
+// credentials someone types into it, would then live wherever the link says.
+func TestConfigInit_DoesNotCreateThroughADanglingLink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	target := filepath.Join(dir, "elsewhere.json")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+
+	if err := Config(&cmdutil.GlobalFlags{ConfigPath: path}, []string{"init"}); err == nil {
+		t.Error("config init wrote through a link")
+	}
+	if _, err := os.Lstat(target); err == nil {
+		t.Error("a file was created where the link points")
+	}
+}
+
 func TestConfigInit_RejectsStrayArguments(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 
