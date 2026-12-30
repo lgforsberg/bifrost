@@ -257,6 +257,12 @@ func TrashMessages(ctx context.Context, imap *IMAPClient, folder string, uids []
 // even that finds nothing the UID is 0 with a nil error, meaning saved but
 // unidentified: a caller replacing an older draft must then leave the older
 // one alone, since it cannot name what replaced it.
+//
+// With keywords, the saved draft is read back to confirm it carries them.
+// If it does not, or that cannot be established, the error wraps
+// ErrKeywordNotStored and the draft is removed again where it can be. A UID
+// returned together with that error is a draft that was left behind without
+// its keywords.
 func SaveDraft(ctx context.Context, imap *IMAPClient, opts SendOptions, keywords ...string) (uint32, error) {
 	// Pinned before composing so the draft can be found again by it.
 	if opts.MessageID == "" {
@@ -282,40 +288,93 @@ func SaveDraft(ctx context.Context, imap *IMAPClient, opts SendOptions, keywords
 	if err != nil {
 		return 0, fmt.Errorf("saving draft: %w", err)
 	}
-	if uid != 0 {
+	if uid == 0 {
+		// The draft is saved; failing to find it is not a failure to save it.
+		found, err := imap.findByMessageID(draftsFolder, opts.MessageID)
+		if err != nil {
+			imap.logger.Debug("looking up the saved draft", "folder", draftsFolder, "error", err)
+		} else {
+			uid = found
+		}
+	}
+	if len(keywords) == 0 {
 		return uid, nil
 	}
-
-	// The draft is saved; failing to find it is not a failure to save it.
-	found, err := imap.findByMessageID(draftsFolder, opts.MessageID)
-	if err != nil {
-		imap.logger.Debug("looking up the saved draft", "folder", draftsFolder, "error", err)
-		return 0, nil
-	}
-	return found, nil
+	return confirmKeywords(ctx, imap, draftsFolder, uid, keywords)
 }
 
-// SendDraft fetches a draft, delivers it, removes from Drafts, and saves to
-// Sent. Failures in the two cleanup steps are reported in the result rather
-// than returned, since the message has already gone out by then.
+// confirmKeywords reads the flags of a draft just saved and checks that the
+// keywords it was saved with are on it. A server that does not store a
+// keyword accepts the message all the same, so asking for one is no proof of
+// having it, and the one keyword used here says "do not send this yet".
+//
+// A draft that cannot be shown to carry its keywords is removed again, so
+// that what is left is either the draft as asked for or no draft. Where it
+// cannot be removed, the error says where it is.
+func confirmKeywords(ctx context.Context, imap *IMAPClient, folder string, uid uint32, keywords []string) (uint32, error) {
+	wanted := strings.Join(keywords, ", ")
+	if uid == 0 {
+		return 0, fmt.Errorf(
+			"the draft was saved in %s, but could not be found again to confirm that it is marked %s; treat it as unmarked: %w",
+			folder, wanted, ErrKeywordNotStored)
+	}
+
+	var problem string
+	flags, err := imap.FetchFlags(ctx, folder, uid)
+	if err != nil {
+		problem = fmt.Sprintf("could not confirm that the draft is marked %s (%v)", wanted, err)
+	} else {
+		var missing []string
+		for _, k := range keywords {
+			if !HasKeyword(flags, k) {
+				missing = append(missing, k)
+			}
+		}
+		if len(missing) == 0 {
+			return uid, nil
+		}
+		problem = fmt.Sprintf("the server saved the draft without %s", strings.Join(missing, ", "))
+	}
+
+	if err := imap.DeleteMessage(ctx, folder, uid); err != nil {
+		return uid, fmt.Errorf("%s, and the unmarked draft is still in %s as uid %d (%v): %w",
+			problem, folder, uid, err, ErrKeywordNotStored)
+	}
+	return 0, fmt.Errorf("%s, so the draft was not kept: %w", problem, ErrKeywordNotStored)
+}
+
 // SendDraftOptions carries the choices SendDraft cannot infer. It exists so
 // this can grow without disturbing SendDraft's signature, which is published.
 type SendDraftOptions struct {
 	// SaveToSent files a copy in Sent after delivery, the same choice Send
 	// takes as an argument. SendDraft, which predates this, always does.
 	SaveToSent bool
+
+	// Force sends a draft that is still marked KeywordPendingApproval.
+	// Without it such a draft is refused with ErrPendingApproval. Set it
+	// when approval is the reason for sending, or when the caller has
+	// decided that none is needed.
+	Force bool
 }
 
 // SendDraft delivers a draft and files a copy in Sent. Use
-// SendDraftWithOptions to decide that second part.
+// SendDraftWithOptions to decide that second part, or to send a draft that
+// is marked as awaiting approval.
 func SendDraft(ctx context.Context, account AccountConfig, imap *IMAPClient, uid uint32, logger *slog.Logger) (SendResult, error) {
 	return SendDraftWithOptions(ctx, account, imap, uid, SendDraftOptions{SaveToSent: true}, logger)
 }
 
 // SendDraftWithOptions delivers the draft at uid, removes it from Drafts, and
-// files a copy in Sent if asked to. Steps after delivery are reported as
-// warnings rather than errors: the message has gone out either way, and
-// failing the call would invite a retry and a second copy.
+// files a copy in Sent if asked to.
+//
+// Two kinds of draft are refused before anything is delivered, and stay
+// where they are: one still marked KeywordPendingApproval, unless Force is
+// set (ErrPendingApproval), and one that could not be read in full
+// (ErrDraftIncomplete).
+//
+// Steps after delivery are reported as warnings rather than errors: the
+// message has gone out either way, and failing the call would invite a retry
+// and a second copy.
 func SendDraftWithOptions(ctx context.Context, account AccountConfig, imap *IMAPClient, uid uint32, sendOpts SendDraftOptions, logger *slog.Logger) (SendResult, error) {
 	draftsFolder, err := imap.FindSpecialFolder(ctx, "\\Drafts")
 	if err != nil {
@@ -325,6 +384,12 @@ func SendDraftWithOptions(ctx context.Context, account AccountConfig, imap *IMAP
 	msg, err := imap.FetchMessage(ctx, draftsFolder, uid, true)
 	if err != nil {
 		return SendResult{}, fmt.Errorf("fetching draft: %w", err)
+	}
+
+	// Checked on the flags that came with the message, so what is examined
+	// and what is sent are one and the same draft.
+	if !sendOpts.Force && HasKeyword(msg.Flags, KeywordPendingApproval) {
+		return SendResult{}, fmt.Errorf("draft %d in %s is awaiting approval: %w", uid, draftsFolder, ErrPendingApproval)
 	}
 
 	// What goes out is rebuilt from what was read, and the draft is removed

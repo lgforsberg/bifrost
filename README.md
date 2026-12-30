@@ -232,6 +232,7 @@ Without `--json`, errors print to stderr as `error: <message>`.
 | `CONNECTION_FAILED` | Could not connect to server |
 | `SEND_REJECTED` | SMTP server rejected the message |
 | `PENDING_APPROVAL` | Draft is still tagged `$PendingApproval` |
+| `KEYWORD_NOT_STORED` | The server did not keep `$PendingApproval` on a draft saved with `--approval`; the message says whether a copy was left |
 | `DRAFT_INCOMPLETE` | Part of the draft could not be read, so it was not sent; the draft is untouched |
 | `UNSUPPORTED` | The server lacks an extension the operation needs to be safe; nothing was changed |
 | `CONFIG_ERROR` | Invalid or missing configuration |
@@ -544,7 +545,7 @@ bifrost draft approve <uid>
 bifrost draft delete [--permanent] <uid>
 ```
 
-`save` returns the draft's UID. A server without UIDPLUS does not report it, so there the draft is looked up again by its Message-ID; if that finds nothing either, `uid` is `null` and a `warnings` entry says so. It is never `0`. `--approval` tags the draft with the `$PendingApproval` IMAP keyword.
+`save` returns the draft's UID. A server without UIDPLUS does not report it, so there the draft is looked up again by its Message-ID; if that finds nothing either, `uid` is `null` and a `warnings` entry says so. It is never `0`. `--approval` tags the draft with the `$PendingApproval` IMAP keyword, and then reads the draft's flags back to make sure the server kept it. Some servers accept the message and leave the keyword out. On one of those `save` and `update` fail with the `KEYWORD_NOT_STORED` error code and remove the unmarked draft again, so that a draft reported as `pending_approval` is one that really is held back. `update` leaves the draft it was revising in place.
 
 **Revising a draft.** `update` takes the same options as `save` plus the UID of the draft to replace:
 
@@ -571,6 +572,8 @@ bifrost --json draft send "$uid"                                     # now it go
 ```
 
 `draft approve` clears the keyword and nothing else. `draft send --force` sends without clearing it, for when the approval is not wanted rather than not given.
+
+**What approval is and is not.** `$PendingApproval` is a workflow marker, not a security boundary. It makes "this is waiting for someone to look at it" visible to every mail client and keeps a draft from going out by accident or by routine. It does not stop a caller that means to send: whoever can run `draft save` can also run `draft approve`, `draft send --force`, or plain `send` with the same text, and so can an agent that has been talked into it by the mail it is reading. Where a person's approval has to be something an agent cannot give itself, the agent must not hold credentials that can send: give it an account or a tool set that can only save drafts, and let the person approve and send from another client.
 
 `draft send` honours the `saveToSent` default and `--no-save`, the same as `send`, `reply` and `forward`.
 

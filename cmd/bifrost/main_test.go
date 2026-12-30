@@ -57,6 +57,11 @@ func TestClassifyError(t *testing.T) {
 			wantCode: "PENDING_APPROVAL",
 			wantExit: 1,
 		},
+		"keyword not stored": {
+			err:      fmt.Errorf("the server saved the draft without $PendingApproval: %w", mail.ErrKeywordNotStored),
+			wantCode: "KEYWORD_NOT_STORED",
+			wantExit: 1,
+		},
 		"incomplete draft": {
 			err:      fmt.Errorf("%w (attachment truncated)", mail.ErrDraftIncomplete),
 			wantCode: "DRAFT_INCOMPLETE",

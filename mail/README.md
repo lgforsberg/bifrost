@@ -206,6 +206,7 @@ var ErrUnsupported      // the server cannot do this safely; nothing was changed
 var ErrInvalidUID       // UID 0, which names no message; nothing was sent
 var ErrPendingApproval  // the draft is waiting for approval; nothing was sent
 var ErrDraftIncomplete  // part of the draft could not be read; nothing was sent
+var ErrKeywordNotStored // the server did not keep a draft's keyword
 ```
 
 Use `errors.Is(err, mail.ErrNotFound)` for matching.
@@ -395,18 +396,23 @@ func SendDraftWithOptions(ctx context.Context, account AccountConfig, imap *IMAP
 
 `SaveDraft` saves to Drafts with `\Draft` and `\Seen` flags, plus optional IMAP keywords (e.g. `KeywordPendingApproval`). Returns server-assigned UID.
 
-`SendDraft` always files a copy in Sent. `SendDraftWithOptions` takes a `SendDraftOptions` to decide that, which is the choice `Send` takes as an argument. Both remove the draft once it is delivered, since declining to archive a message is not declining to send it.
+When keywords are given, `SaveDraft` reads the saved draft's flags back and checks they are there, because a server that does not store keywords accepts the message all the same. If one is missing, or the draft cannot be found to check, the error wraps `ErrKeywordNotStored`. The unmarked draft is removed again; if that fails too, its UID is returned with the error and the message says where it is.
 
-`SendDraft` fetches a draft, delivers it, removes it from Drafts, and saves to Sent. The returned `SendResult` carries the message id and any warnings from the steps after delivery.
-
-`SendDraft` sends whatever it is given. It does not check for `KeywordPendingApproval`, because a library should do as it is told; the CLI applies that gate itself, and so can you:
+`SendDraft` always files a copy in Sent. `SendDraftWithOptions` takes a `SendDraftOptions` to decide that, which is the choice `Send` takes as an argument. Both remove the draft once it is delivered, since declining to archive a message is not declining to send it. The returned `SendResult` carries the message id and any warnings from the steps after delivery.
 
 ```go
-flags, err := client.FetchFlags(ctx, "Drafts", uid)
-if err == nil && mail.HasKeyword(flags, mail.KeywordPendingApproval) {
-    return fmt.Errorf("not approved yet")
+type SendDraftOptions struct {
+    SaveToSent bool // file a copy in Sent after delivery
+    Force      bool // send even if the draft is marked KeywordPendingApproval
 }
 ```
+
+Two kinds of draft are refused before anything is delivered, and are left where they are:
+
+- A draft marked `KeywordPendingApproval`, unless `Force` is set: `ErrPendingApproval`. `SendDraft` has no way to set `Force`, so it never sends a pending draft. To approve and send, either remove the keyword with `RemoveKeyword` and send, or call `SendDraftWithOptions` with `Force: true`.
+- A draft that `ParseMessage` reported warnings for: `ErrDraftIncomplete`. What is sent is rebuilt from what was read and the draft is then removed, so sending one that was read only in part would lose the rest for good.
+
+`KeywordPendingApproval` is a workflow marker, not a security boundary. It keeps a draft from going out by accident, and any code holding the account's credentials can clear it or force past it. An approval that an agent must not be able to give itself has to be enforced by what the agent is allowed to call, not by this keyword.
 
 ---
 

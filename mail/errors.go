@@ -31,4 +31,11 @@ var (
 	// the only complete copy. Nothing was sent or changed when it is
 	// returned; the draft is where it was.
 	ErrDraftIncomplete = errors.New("draft could not be read in full")
+
+	// ErrKeywordNotStored reports a draft saved with keywords that the
+	// server did not keep, or that could not be shown to have been kept.
+	// It matters for KeywordPendingApproval: a draft meant to wait for
+	// approval that does not carry the keyword is held back by nothing.
+	// The error says whether an unmarked copy was left behind.
+	ErrKeywordNotStored = errors.New("the server did not keep the keyword")
 )

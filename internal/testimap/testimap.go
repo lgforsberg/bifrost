@@ -6,6 +6,7 @@ package testimap
 import (
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
@@ -49,6 +50,11 @@ type Hooks struct {
 	// AppendLimit, when not zero, is the largest message APPEND accepts. A
 	// larger one is refused before the server asks for its bytes.
 	AppendLimit uint32
+
+	// DropKeywords makes APPEND store a message without the keywords it
+	// was given, keeping only the system flags. A server that does not
+	// allow new keywords does this, and says the append went well.
+	DropKeywords bool
 
 	// Trace, when set, is told the name of each command that can change or
 	// remove mail as the session receives it: "COPY", "MOVE", "STORE
@@ -178,6 +184,13 @@ func (s *hookedSession) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) 
 }
 
 func (s *hookedSession) Append(mailbox string, r imap.LiteralReader, options *imap.AppendOptions) (*imap.AppendData, error) {
+	if s.hooks.DropKeywords && options != nil {
+		kept := *options
+		kept.Flags = slices.DeleteFunc(slices.Clone(options.Flags), func(f imap.Flag) bool {
+			return !strings.HasPrefix(string(f), "\\")
+		})
+		options = &kept
+	}
 	data, err := s.UserSession.Append(mailbox, r, options)
 	if err == nil && s.hooks.OmitAppendUID {
 		return nil, nil

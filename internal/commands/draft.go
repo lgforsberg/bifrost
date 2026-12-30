@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 
@@ -366,23 +367,16 @@ func draftSend(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	defer client.Close()
 
-	draftsFolder := draftsFolderFor(g, client)
-
-	if !*force {
-		flags, err := client.FetchFlags(g.Ctx, draftsFolder, uids[0])
-		if err != nil {
-			return err
-		}
-		if mail.HasKeyword(flags, mail.KeywordPendingApproval) {
-			return fmt.Errorf(
-				"draft %d is awaiting approval: run 'draft approve %d' first, or 'draft send --force %d': %w",
-				uids[0], uids[0], uids[0], mail.ErrPendingApproval)
-		}
-	}
-
+	// The library holds a pending draft back, on the flags it reads with the
+	// draft itself. What is added here is what to do about it.
 	saveToSent := g.Config.Defaults.SaveToSent && !*noSave
 	res, err := mail.SendDraftWithOptions(g.Ctx, *acct, client, uids[0],
-		mail.SendDraftOptions{SaveToSent: saveToSent}, g.Logger)
+		mail.SendDraftOptions{SaveToSent: saveToSent, Force: *force}, g.Logger)
+	if errors.Is(err, mail.ErrPendingApproval) {
+		return fmt.Errorf(
+			"draft %d is awaiting approval: run 'draft approve %d' first, or 'draft send --force %d': %w",
+			uids[0], uids[0], uids[0], mail.ErrPendingApproval)
+	}
 	if err != nil {
 		return err
 	}

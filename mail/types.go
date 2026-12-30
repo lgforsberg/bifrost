@@ -203,8 +203,11 @@ type SendOptions struct {
 }
 
 // KeywordPendingApproval marks a draft that should not go out until someone
-// has looked at it. The CLI refuses to send a draft carrying it, and callers
-// of SendDraft can apply the same gate with HasKeyword.
+// has looked at it. SendDraft refuses a draft carrying it, and
+// SendDraftWithOptions does unless told to force it.
+//
+// It is a workflow marker, not a security boundary: anything holding the
+// account's credentials can remove it or force past it.
 const KeywordPendingApproval = "$PendingApproval"
 
 // HasKeyword reports whether a message carries a keyword. IMAP keywords are

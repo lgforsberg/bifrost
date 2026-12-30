@@ -1457,3 +1457,51 @@ func TestRead_SaveAttachmentsReportsWhereTheyWent(t *testing.T) {
 		t.Errorf("%s holds %q, want the attachment", wantPath, data)
 	}
 }
+
+// On a server that does not keep the keyword, a draft saved for approval
+// would be one that nothing holds back. Saving says so and leaves no draft.
+func TestDraftSave_ApprovalFailsWhenTheKeywordIsNotKept(t *testing.T) {
+	cli := newTestCLIWithHooks(t, testimap.Hooks{DropKeywords: true})
+
+	err := Draft(cli.g, []string{"save", "--approval", "--to", "boss@example.com", "--subject", "Needs a look", "--body", "Text"})
+	if !errors.Is(err, mail.ErrKeywordNotStored) {
+		t.Fatalf("draft save --approval error = %v, want ErrKeywordNotStored", err)
+	}
+	if strings.Contains(cli.out.String(), "pending_approval") {
+		t.Errorf("reported as pending approval: %s", cli.out.String())
+	}
+
+	cli.out.Reset()
+	if err := Draft(cli.g, []string{"list"}); err != nil {
+		t.Fatalf("draft list: %v", err)
+	}
+	if drafts := cli.decodeArray(t); len(drafts) != 0 {
+		t.Errorf("Drafts holds %d messages, want none: %v", len(drafts), drafts)
+	}
+}
+
+// A revision that cannot be marked for approval does not replace the draft
+// it revises.
+func TestDraftUpdate_KeepsTheOldDraftWhenTheKeywordIsNotKept(t *testing.T) {
+	cli := newTestCLIWithHooks(t, testimap.Hooks{DropKeywords: true})
+
+	if err := Draft(cli.g, []string{"save", "--to", "boss@example.com", "--subject", "First", "--body", "Text"}); err != nil {
+		t.Fatalf("draft save: %v", err)
+	}
+	old := fmt.Sprint(int(cli.decodeObject(t)["uid"].(float64)))
+
+	cli.out.Reset()
+	err := Draft(cli.g, []string{"update", "--approval", "--to", "boss@example.com", "--subject", "Second", "--body", "Text", old})
+	if !errors.Is(err, mail.ErrKeywordNotStored) {
+		t.Fatalf("draft update --approval error = %v, want ErrKeywordNotStored", err)
+	}
+
+	cli.out.Reset()
+	if err := Draft(cli.g, []string{"list"}); err != nil {
+		t.Fatalf("draft list: %v", err)
+	}
+	drafts := cli.decodeArray(t)
+	if len(drafts) != 1 || drafts[0]["subject"] != "First" {
+		t.Errorf("Drafts = %v, want the first draft alone", drafts)
+	}
+}
