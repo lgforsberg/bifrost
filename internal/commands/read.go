@@ -61,8 +61,10 @@ func Read(g *cmdutil.GlobalFlags, args []string) error {
 		return err
 	}
 
+	var saved []helpers.SavedAttachment
 	if *saveAttachments != "" {
-		if err := helpers.SaveAttachments(*saveAttachments, msg.Attachments); err != nil {
+		saved, err = helpers.SaveAttachments(*saveAttachments, msg.Attachments)
+		if err != nil {
 			return err
 		}
 	}
@@ -78,7 +80,10 @@ func Read(g *cmdutil.GlobalFlags, args []string) error {
 	}
 
 	if g.JSON {
-		return output.PrintJSON(g.Out(), msg)
+		if len(saved) == 0 {
+			return output.PrintJSON(g.Out(), msg)
+		}
+		return output.PrintJSON(g.Out(), readResponse{Message: msg, SavedAttachments: saved})
 	}
 
 	// Anything the parser could not read cleanly, before the body it affects.
@@ -113,9 +118,21 @@ func Read(g *cmdutil.GlobalFlags, args []string) error {
 		}
 		fmt.Fprintln(g.Out())
 	}
+	for _, s := range saved {
+		fmt.Fprintf(g.Out(), "Saved:   %s\n", s.Path)
+	}
 	fmt.Fprintln(g.Out())
 	fmt.Fprintln(g.Out(), msg.TextBody)
 	return nil
+}
+
+// readResponse is the message plus where --save-attachments put its files.
+// The names on disk are worth reporting because they are not always the ones
+// in the message: a sender's path is reduced to a bare name, and a name
+// already in use in the directory gets a suffix.
+type readResponse struct {
+	*mail.Message
+	SavedAttachments []helpers.SavedAttachment `json:"savedAttachments"`
 }
 
 // rawResponse carries the message source in JSON mode. Raw is []byte so it

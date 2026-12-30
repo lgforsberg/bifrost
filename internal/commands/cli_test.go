@@ -1413,3 +1413,47 @@ func TestDraft_UpdateKeepsTheOldDraftWhenTheRevisionIsUnidentified(t *testing.T)
 		t.Errorf("Drafts holds %d messages, want the old draft and the revision: %v", len(drafts), drafts)
 	}
 }
+
+// The name an attachment is saved under is not always the one in the message,
+// so the result says where each file went.
+func TestRead_SaveAttachmentsReportsWhereTheyWent(t *testing.T) {
+	cli := newTestCLI(t)
+	raw := "From: alice@example.com\r\nTo: " + testAddress + "\r\nSubject: Numbers\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n" +
+		"--b\r\nContent-Type: application/pdf\r\n" +
+		"Content-Disposition: attachment; filename=\"report.pdf\"\r\n\r\ntheirs\r\n" +
+		"--b--\r\n"
+	uid := cli.seedRaw(t, "INBOX", raw)
+
+	dir := t.TempDir()
+	mine := filepath.Join(dir, "report.pdf")
+	if err := os.WriteFile(mine, []byte("mine"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Read(cli.g, []string{"--save-attachments", dir, fmt.Sprint(uid)}); err != nil {
+		t.Fatalf("read --save-attachments: %v", err)
+	}
+	got := cli.decodeObject(t)
+
+	if got["subject"] != "Numbers" {
+		t.Errorf("subject = %v, want the message alongside the saved files", got["subject"])
+	}
+	saved, _ := got["savedAttachments"].([]any)
+	if len(saved) != 1 {
+		t.Fatalf("savedAttachments = %v, want one entry", got["savedAttachments"])
+	}
+	entry, _ := saved[0].(map[string]any)
+	wantPath := filepath.Join(dir, "report-1.pdf")
+	if entry["filename"] != "report.pdf" || entry["path"] != wantPath {
+		t.Errorf("saved entry = %v, want report.pdf at %s", entry, wantPath)
+	}
+
+	if data, _ := os.ReadFile(mine); string(data) != "mine" {
+		t.Errorf("the file already in the directory now holds %q", data)
+	}
+	if data, _ := os.ReadFile(wantPath); !strings.HasPrefix(string(data), "theirs") {
+		t.Errorf("%s holds %q, want the attachment", wantPath, data)
+	}
+}

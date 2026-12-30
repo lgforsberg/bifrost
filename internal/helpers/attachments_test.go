@@ -31,7 +31,7 @@ func TestSaveAttachments_ContainsHostileNames(t *testing.T) {
 			root := t.TempDir()
 			dir := filepath.Join(root, "out")
 
-			err := SaveAttachments(dir, []mail.Attachment{
+			_, err := SaveAttachments(dir, []mail.Attachment{
 				{Filename: tt.filename, Data: []byte("payload")},
 			})
 			if err != nil {
@@ -67,7 +67,7 @@ func TestSaveAttachments_UniqueNames(t *testing.T) {
 
 	// The first two collide outright; the third collides with the name
 	// generated for the second, and is suffixed from its own base name.
-	err := SaveAttachments(dir, []mail.Attachment{
+	_, err := SaveAttachments(dir, []mail.Attachment{
 		{Filename: "a/report.pdf", Data: []byte("first")},
 		{Filename: "b/report.pdf", Data: []byte("second")},
 		{Filename: "report-1.pdf", Data: []byte("third")},
@@ -103,7 +103,7 @@ func TestSaveAttachments_UniqueNames(t *testing.T) {
 func TestSaveAttachments_Permissions(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "out")
 
-	err := SaveAttachments(dir, []mail.Attachment{
+	_, err := SaveAttachments(dir, []mail.Attachment{
 		{Filename: "secret.txt", Data: []byte("payload")},
 	})
 	if err != nil {
@@ -116,5 +116,75 @@ func TestSaveAttachments_Permissions(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0600 {
 		t.Errorf("attachment mode = %04o, want 0600", perm)
+	}
+}
+
+// The directory is the caller's and may already hold files. One that shares a
+// name with an attachment is somebody's file, not a slot to write into.
+func TestSaveAttachments_LeavesExistingFilesAlone(t *testing.T) {
+	dir := t.TempDir()
+	mine := filepath.Join(dir, "report.pdf")
+	if err := os.WriteFile(mine, []byte("mine"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := SaveAttachments(dir, []mail.Attachment{
+		{Filename: "report.pdf", Data: []byte("theirs")},
+	})
+	if err != nil {
+		t.Fatalf("SaveAttachments error: %v", err)
+	}
+
+	// The caller is told the name that was used, since it is not the one in
+	// the message.
+	want := SavedAttachment{Filename: "report.pdf", Path: filepath.Join(dir, "report-1.pdf")}
+	if len(saved) != 1 || saved[0] != want {
+		t.Errorf("saved = %+v, want [%+v]", saved, want)
+	}
+
+	if data, _ := os.ReadFile(mine); string(data) != "mine" {
+		t.Errorf("the existing report.pdf now holds %q", data)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "report-1.pdf")); err != nil || string(data) != "theirs" {
+		t.Errorf("report-1.pdf = %q, %v; want the attachment under a suffixed name", data, err)
+	}
+}
+
+// A link sitting where an attachment would go must not be written through,
+// whether or not it points at anything yet.
+func TestSaveAttachments_DoesNotWriteThroughLinks(t *testing.T) {
+	for _, targetExists := range []bool{true, false} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "out")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(root, "elsewhere.txt")
+		if targetExists {
+			if err := os.WriteFile(target, []byte("untouched"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(target, filepath.Join(dir, "notes.txt")); err != nil {
+			t.Skipf("no symlinks here: %v", err)
+		}
+
+		_, err := SaveAttachments(dir, []mail.Attachment{
+			{Filename: "notes.txt", Data: []byte("payload")},
+		})
+		if err != nil {
+			t.Fatalf("SaveAttachments error: %v", err)
+		}
+
+		data, err := os.ReadFile(target)
+		switch {
+		case targetExists && string(data) != "untouched":
+			t.Errorf("the file the link points at now holds %q", data)
+		case !targetExists && err == nil:
+			t.Errorf("a file was created through the dangling link: %q", data)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "notes-1.txt")); err != nil || string(data) != "payload" {
+			t.Errorf("notes-1.txt = %q, %v; want the attachment under a suffixed name", data, err)
+		}
 	}
 }
