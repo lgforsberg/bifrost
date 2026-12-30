@@ -213,6 +213,7 @@ func TestUIDZero_IsRefusedBeforeAnythingIsSent(t *testing.T) {
 		"AddKeyword":      func() error { return client.AddKeyword(ctx, "INBOX", []uint32{0}, "$Label") },
 		"RemoveKeyword":   func() error { return client.RemoveKeyword(ctx, "INBOX", []uint32{0}, "$Label") },
 		"FetchFlags":      func() error { _, err := client.FetchFlags(ctx, "INBOX", 0); return err },
+		"MessageSize":     func() error { _, err := client.MessageSize(ctx, "INBOX", 0); return err },
 		"FetchMessage":    func() error { _, err := client.FetchMessage(ctx, "INBOX", 0, true); return err },
 		"FetchRaw":        func() error { _, err := client.FetchRaw(ctx, "INBOX", 0, true); return err },
 		"CheckUIDsExist":  func() error { _, err := client.CheckUIDsExist(ctx, "INBOX", []uint32{0}); return err },

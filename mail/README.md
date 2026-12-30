@@ -249,9 +249,12 @@ func (c *IMAPClient) FolderStatus(ctx context.Context, folder string) (FolderSta
 
 ```go
 func (c *IMAPClient) FetchMessage(ctx context.Context, folder string, uid uint32, peek bool) (*Message, error)
+func (c *IMAPClient) MessageSize(ctx context.Context, folder string, uid uint32) (int64, error)
 ```
 
 When `peek` is true, the `\Seen` flag is not set.
+
+`MessageSize` returns the size the server reports for the message (RFC822.SIZE), which is how many bytes `FetchMessage` or `FetchRaw` would bring back. It reads nothing of the message and does not mark it read, so a caller that must not hold a very large message in memory can ask first and decline. A UID or a folder that is not there is `ErrNotFound`; UID 0 is `ErrInvalidUID`.
 
 ### Search
 

@@ -492,6 +492,38 @@ func (c *IMAPClient) FetchFlags(ctx context.Context, folder string, uid uint32) 
 	return flags, nil
 }
 
+// MessageSize returns how many bytes the message is, as the server counts it
+// (RFC822.SIZE): headers, body and attachments in their encoded form, which is
+// what FetchRaw and FetchMessage would bring back. Nothing of the message is
+// read to find out and it is not marked read, so this is the question to ask
+// before fetching a message that may be too large to hold in memory.
+//
+// A UID that is not in the folder, and a folder that does not exist, are
+// ErrNotFound.
+func (c *IMAPClient) MessageSize(ctx context.Context, folder string, uid uint32) (int64, error) {
+	if err := checkUIDs(uid); err != nil {
+		return 0, err
+	}
+	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
+		if isNoSuchMailbox(err) {
+			return 0, fmt.Errorf("folder %q: %w", folder, ErrNotFound)
+		}
+		return 0, fmt.Errorf("SELECT %s: %w", folder, err)
+	}
+
+	messages, err := c.client.Fetch(toUIDSet([]uint32{uid}), &imap.FetchOptions{
+		RFC822Size: true,
+		UID:        true,
+	}).Collect()
+	if err != nil {
+		return 0, fmt.Errorf("FETCH size: %w", err)
+	}
+	if len(messages) == 0 {
+		return 0, fmt.Errorf("message uid %d in %s: %w", uid, folder, ErrNotFound)
+	}
+	return messages[0].RFC822Size, nil
+}
+
 func (c *IMAPClient) storeFlags(folder string, uids []uint32, op imap.StoreFlagsOp, flag imap.Flag) error {
 	if err := checkUIDs(uids...); err != nil {
 		return err
