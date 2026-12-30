@@ -61,6 +61,16 @@ type Hooks struct {
 	// allow new keywords does this, and says the append went well.
 	DropKeywords bool
 
+	// OnSelect, when set, is called with the mailbox each SELECT names,
+	// before the server acts on it. An error it returns is the server's
+	// answer. It runs on the server's goroutine, so blocking in it holds the
+	// connection's commands up the way a slow server does.
+	OnSelect func(mailbox string) error
+
+	// OnSearch is the same for SEARCH, and is given the mailbox that is
+	// selected at the time.
+	OnSearch func(mailbox string) error
+
 	// Trace, when set, is told the name of each command that can change or
 	// remove mail as the session receives it: "COPY", "MOVE", "STORE
 	// \Deleted", "EXPUNGE" or "UID EXPUNGE". It runs on the server's
@@ -128,6 +138,9 @@ func Start(t *testing.T, username, password string, hooks Hooks) *Server {
 type hookedSession struct {
 	*imapmemserver.UserSession
 	hooks Hooks
+
+	// selected is the mailbox the last successful SELECT named.
+	selected string
 }
 
 var _ imapserver.SessionIMAP4rev2 = (*hookedSession)(nil)
@@ -206,9 +219,27 @@ func (s *hookedSession) Append(mailbox string, r imap.LiteralReader, options *im
 	return data, err
 }
 
+func (s *hookedSession) Select(name string, options *imap.SelectOptions) (*imap.SelectData, error) {
+	if s.hooks.OnSelect != nil {
+		if err := s.hooks.OnSelect(name); err != nil {
+			return nil, err
+		}
+	}
+	data, err := s.UserSession.Select(name, options)
+	if err == nil {
+		s.selected = name
+	}
+	return data, err
+}
+
 func (s *hookedSession) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria, options *imap.SearchOptions) (*imap.SearchData, error) {
 	if s.hooks.RefuseSearch {
 		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Text: "Search is not available"}
+	}
+	if s.hooks.OnSearch != nil {
+		if err := s.hooks.OnSearch(s.selected); err != nil {
+			return nil, err
+		}
 	}
 	return s.UserSession.Search(kind, criteria, options)
 }

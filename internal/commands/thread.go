@@ -8,16 +8,27 @@ import (
 	"github.com/lgforsberg/bifrost/internal/cmdutil"
 	"github.com/lgforsberg/bifrost/internal/helpers"
 	"github.com/lgforsberg/bifrost/internal/output"
+	"github.com/lgforsberg/bifrost/mail"
 )
+
+// threadResponse is what --with-warnings prints: the messages, and what is
+// known to be missing from them. Warnings is always present, so "complete"
+// is an empty list a caller can test for.
+type threadResponse struct {
+	Messages []mail.Message `json:"messages"`
+	Warnings []string       `json:"warnings"`
+}
 
 func Thread(g *cmdutil.GlobalFlags, args []string) error {
 	fs := flag.NewFlagSet("thread", flag.ContinueOnError)
-	foldersStr := fs.String("folders", "INBOX,Sent", "comma-separated folders to search across")
+	foldersStr := fs.String("folders", "", "comma-separated folders to search across (default: INBOX and Sent)")
 	withData := fs.Bool("with-attachment-data", false, "include attachment bytes in JSON output")
 	noAttachments := fs.Bool("no-attachments", false, "exclude attachment data (now the default)")
+	withWarnings := fs.Bool("with-warnings", false, "JSON: an object with the messages and what may be missing from them")
 	args = helpers.ReorderArgs(args, map[string]bool{
 		"no-attachments":       true,
 		"with-attachment-data": true,
+		"with-warnings":        true,
 	})
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("usage: %w", err)
@@ -33,9 +44,15 @@ func Thread(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	uid := uids[0]
 
-	folders := strings.Split(*foldersStr, ",")
-	for i := range folders {
-		folders[i] = strings.TrimSpace(folders[i])
+	// Left empty when --folders was not given, which tells the library to
+	// use its defaults and not to complain if this account lacks one of
+	// them. A folder that was asked for by name and cannot be searched is a
+	// different matter, and is reported.
+	var folders []string
+	for _, f := range strings.Split(*foldersStr, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			folders = append(folders, f)
+		}
 	}
 
 	client, _, err := helpers.ConnectIMAP(g.Ctx, g.Config, g.Account, g.Logger)
@@ -44,22 +61,30 @@ func Thread(g *cmdutil.GlobalFlags, args []string) error {
 	}
 	defer client.Close()
 
-	messages, err := client.FetchThread(g.Ctx, folders, uid)
+	// Attachment bytes are excluded by default, as in read, and more so
+	// here: a thread multiplies every attachment by the number of messages
+	// carrying it. They are let go of as each message is read.
+	thread, err := client.FetchThreadWithOptions(g.Ctx, folders, uid, mail.ThreadOptions{
+		DropAttachmentData: !*withData || *noAttachments,
+	})
 	if err != nil {
 		return err
 	}
+	messages := thread.Messages
 
-	// Excluded by default, as in read, and more so here: a thread multiplies
-	// every attachment by the number of messages carrying it.
-	if !*withData || *noAttachments {
-		for i := range messages {
-			for j := range messages[i].Attachments {
-				messages[i].Attachments[j].Data = nil
-			}
-		}
+	// On stderr in both modes, like every other warning, so that a caller
+	// reading the array still has a way to know it may be short.
+	for _, w := range thread.Warnings {
+		fmt.Fprintf(g.Err(), "warning: thread may be incomplete: %s\n", w)
 	}
 
 	if g.JSON {
+		if *withWarnings {
+			if thread.Warnings == nil {
+				thread.Warnings = []string{}
+			}
+			return output.PrintJSON(g.Out(), threadResponse{Messages: messages, Warnings: thread.Warnings})
+		}
 		return output.PrintJSON(g.Out(), messages)
 	}
 

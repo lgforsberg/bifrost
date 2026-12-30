@@ -151,6 +151,69 @@ type Message struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
+// The limits FetchThread works within, and FetchThreadWithOptions when the
+// option is left at zero.
+const (
+	// DefaultThreadMessages is how many messages a thread may hold. It
+	// stops a mailing list or a reference loop turning one call into an
+	// unbounded download.
+	DefaultThreadMessages = 200
+
+	// DefaultThreadSearches is how many SEARCH commands finding the
+	// members may take. Each identifier costs three in every folder, and a
+	// message names as many identifiers as its sender likes.
+	DefaultThreadSearches = 2000
+
+	// DefaultThreadBytes is how much mail, counted as the server counts
+	// message sizes, the members may add up to.
+	DefaultThreadBytes = 256 << 20
+)
+
+// ThreadOptions bounds the work FetchThreadWithOptions does. Zero in a field
+// means its default. Whatever a limit keeps out is reported in
+// Thread.Warnings.
+type ThreadOptions struct {
+	// MaxMessages is how many messages the thread may hold.
+	MaxMessages int
+	// MaxSearches is how many SEARCH commands may be spent finding them.
+	MaxSearches int
+	// MaxBytes is how much the messages may weigh in total, by the sizes
+	// the server reports. A message that would go past it is not fetched.
+	// The message asked about is always returned, whatever its size.
+	MaxBytes int64
+
+	// DropAttachmentData lets go of each message's attachment bytes as soon
+	// as it has been read, keeping names, types and sizes. Without it a
+	// thread holds every attachment of every message in memory at once.
+	DropAttachmentData bool
+}
+
+func (o ThreadOptions) withDefaults() ThreadOptions {
+	if o.MaxMessages <= 0 {
+		o.MaxMessages = DefaultThreadMessages
+	}
+	if o.MaxSearches <= 0 {
+		o.MaxSearches = DefaultThreadSearches
+	}
+	if o.MaxBytes <= 0 {
+		o.MaxBytes = DefaultThreadBytes
+	}
+	return o
+}
+
+// Thread is a conversation, oldest message first, and what is known to be
+// missing from it.
+type Thread struct {
+	Messages []Message `json:"messages"`
+
+	// Warnings says what kept the thread from being complete: a folder
+	// that could not be searched, a member that could not be read, a limit
+	// that was reached. When it is empty, Messages is everything that could
+	// be found. When it is not, "nobody replied" is not a conclusion the
+	// messages support.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
 // SendResult reports the outcome of a delivery. Handing the message to the
 // server either works or returns an error, but the steps that follow (filing a
 // copy in Sent, removing the draft that was just sent) can fail on their own

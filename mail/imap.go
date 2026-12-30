@@ -788,30 +788,71 @@ func (c *IMAPClient) SearchPage(ctx context.Context, folder string, criteria Sea
 	return page, nil
 }
 
+// FetchThread returns the conversation the message at uid in folders[0]
+// belongs to, oldest first, looking in every folder named.
+//
+// It is FetchThreadWithOptions with the default limits, for a caller that
+// wants the messages and nothing else. What that call reports as missing (a
+// folder that could not be searched, a limit that was reached) is logged
+// here and otherwise lost, so a caller that acts on "nobody replied" should
+// use FetchThreadWithOptions and read the warnings.
 func (c *IMAPClient) FetchThread(ctx context.Context, folders []string, uid uint32) ([]Message, error) {
+	thread, err := c.FetchThreadWithOptions(ctx, folders, uid, ThreadOptions{})
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range thread.Warnings {
+		c.logger.Warn("thread may be incomplete", "reason", w)
+	}
+	return thread.Messages, nil
+}
+
+// FetchThreadWithOptions returns the conversation the message at uid in
+// folders[0] belongs to, oldest first, with what is known to be missing from
+// it. With no folders named it looks in INBOX and Sent.
+//
+// Members are found by following identifiers: what the message calls itself
+// and what it names in In-Reply-To and References, then the same for every
+// message those turn up, across all the folders. The work is bounded by
+// opts, and whatever a bound or a failure kept out is said in Warnings. A
+// thread with no warnings is everything that could be found.
+//
+// An interrupted walk is an error, not a short thread.
+func (c *IMAPClient) FetchThreadWithOptions(ctx context.Context, folders []string, uid uint32, opts ThreadOptions) (Thread, error) {
 	c.logger.Debug("fetching thread", "folders", folders, "uid", uid)
 
-	if len(folders) == 0 {
+	// A folder the caller named and that cannot be searched is worth a
+	// warning. One of the defaults that this account does not have is not.
+	named := len(folders) > 0
+	if !named {
 		folders = []string{"INBOX", "Sent"}
 	}
 
 	target, err := c.FetchMessage(ctx, folders[0], uid, true)
 	if err != nil {
-		return nil, fmt.Errorf("fetching target message: %w", err)
+		return Thread{}, fmt.Errorf("fetching target message: %w", err)
 	}
-	target.Folder = folders[0]
+
+	walk := &threadWalk{
+		client:  c,
+		opts:    opts.withDefaults(),
+		named:   named,
+		found:   map[string]threadMember{},
+		skipped: map[string]bool{},
+	}
+	if opts.DropAttachmentData {
+		dropAttachmentData(target)
+	}
 
 	// The identifiers to search for first: what the target calls itself, and
-	// everything it names as an ancestor. A message that carries none is a
-	// thread of one, there being nothing to match anything else against.
-	frontier := dedupeIDs(append(append([]string{target.MessageID}, target.References...), target.InReplyTo), nil)
+	// what it names as an ancestor. A message that carries none is a thread
+	// of one, there being nothing to match anything else against.
+	frontier := dedupeIDs(walk.identifiers(target.MessageID, []string{target.InReplyTo}, target.References), nil)
 	if len(frontier) == 0 {
-		return []Message{*target}, nil
+		return Thread{Messages: []Message{*target}, Warnings: walk.warnings}, nil
 	}
-
-	found := map[string]threadMember{}
 	if target.MessageID != "" {
-		found[target.MessageID] = threadMember{folder: folders[0], uid: uid}
+		walk.add(target.MessageID, threadMember{folder: folders[0], uid: uid, size: int64(target.Size)})
 	}
 
 	// Each round searches for what the previous one turned up. A thread whose
@@ -819,48 +860,150 @@ func (c *IMAPClient) FetchThread(ctx context.Context, folders []string, uid uint
 	// that truncate References leave members reachable only through their
 	// neighbours, and a single hop used to lose them.
 	searched := map[string]bool{}
-	for round := 0; round < maxThreadRounds && len(frontier) > 0; round++ {
+	for round := 0; len(frontier) > 0 && !walk.stopped; round++ {
+		if round == maxThreadRounds {
+			walk.warn("the search for more messages stopped after %d rounds; there may be more", maxThreadRounds)
+			break
+		}
 		for _, id := range frontier {
 			searched[id] = true
 		}
-		frontier = dedupeIDs(c.expandThread(ctx, folders, frontier, found), searched)
-
-		if ctx.Err() != nil || len(found) >= maxThreadMessages {
-			break
+		next, err := walk.expand(ctx, folders, frontier)
+		if err != nil {
+			return Thread{}, err
 		}
+		frontier = dedupeIDs(next, searched)
 	}
 
-	return c.fetchThreadBodies(ctx, found, target), nil
+	messages, err := walk.fetchBodies(ctx, target)
+	if err != nil {
+		return Thread{}, err
+	}
+	return Thread{Messages: messages, Warnings: walk.warnings}, nil
 }
 
-// expandThread searches every folder for the identifiers in frontier, records
+// threadWalk is one FetchThreadWithOptions in progress: what it has found,
+// what it has spent, and what it has to say about what it could not do.
+type threadWalk struct {
+	client *IMAPClient
+	opts   ThreadOptions
+	named  bool
+
+	// found is where each member lives, by Message-ID; order is the order
+	// they were found in, which map iteration would not keep.
+	found map[string]threadMember
+	order []string
+
+	searches int
+	// stopped means a limit was reached and no more is to be looked for.
+	stopped bool
+	// skipped names the folders that are no longer searched, having failed.
+	skipped map[string]bool
+
+	warnings []string
+}
+
+// warn records something that keeps the thread from being complete, once.
+func (w *threadWalk) warn(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if slices.Contains(w.warnings, msg) {
+		return
+	}
+	w.warnings = append(w.warnings, msg)
+	w.client.logger.Debug("thread incomplete", "reason", msg)
+}
+
+func (w *threadWalk) add(id string, at threadMember) {
+	w.found[id] = at
+	w.order = append(w.order, id)
+}
+
+// identifiers lists what to search for on account of one message, nearest
+// first: its own identifier, what it answers, and the ancestors it names.
+//
+// A References header is as long as its sender cares to make it, and every
+// identifier costs three searches in every folder. So only so many are
+// followed: the oldest, which lead to the root, and the newest, which lead to
+// the neighbours. Real threads fit; when one does not, the thread says so.
+func (w *threadWalk) identifiers(messageID string, inReplyTo, references []string) []string {
+	if len(references) > maxThreadRefs {
+		w.warn("a message in this thread refers to %d earlier messages; only the first %d and the last %d of them were looked for",
+			len(references), threadRefsHead, maxThreadRefs-threadRefsHead)
+		kept := make([]string, 0, maxThreadRefs)
+		kept = append(kept, references[:threadRefsHead]...)
+		kept = append(kept, references[len(references)-(maxThreadRefs-threadRefsHead):]...)
+		references = kept
+	}
+	ids := make([]string, 0, len(references)+len(inReplyTo)+1)
+	ids = append(ids, messageID)
+	ids = append(ids, inReplyTo...)
+	return append(ids, references...)
+}
+
+// full reports whether the thread already holds as many messages as it may,
+// and stops the walk if so. It is asked when one more member has turned up,
+// so the warning is a fact: a thread of exactly the limit is complete, and
+// is not said to be cut short.
+func (w *threadWalk) full() bool {
+	if len(w.found) < w.opts.MaxMessages {
+		return false
+	}
+	w.stopped = true
+	w.warn("the thread has more than %d messages; only the first %d found are included", w.opts.MaxMessages, w.opts.MaxMessages)
+	return true
+}
+
+// expand searches every folder for the identifiers in frontier, records
 // where each match lives, and returns the identifiers those matches bring in.
+// The only error is the context's.
 //
 // Discovery never fetches a body. What it needs is the envelope, which the
 // server has already parsed, and the References header, which the envelope
 // does not carry. The version before this fetched every hit in full,
 // attachments included, and did it once per search that matched.
-func (c *IMAPClient) expandThread(ctx context.Context, folders, frontier []string, found map[string]threadMember) []string {
+func (w *threadWalk) expand(ctx context.Context, folders, frontier []string) ([]string, error) {
+	c := w.client
 	var next []string
 
 	for _, folder := range folders {
-		if ctx.Err() != nil || len(found) >= maxThreadMessages {
-			return next
+		if w.skipped[folder] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		if _, err := c.client.Select(folder, nil).Wait(); err != nil {
-			c.logger.Debug("skipping folder for thread search", "folder", folder, "err", err)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			w.skipped[folder] = true
+			if w.named || !isNoSuchMailbox(err) {
+				w.warn("folder %q could not be searched: %v", folder, err)
+			}
 			continue
 		}
 
 		for _, id := range frontier {
-			if ctx.Err() != nil || len(found) >= maxThreadMessages {
-				return next
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if w.searches+threadSearchesPerID > w.opts.MaxSearches {
+				w.stopped = true
+				w.warn("the search for more messages stopped after %d searches; there may be more", w.opts.MaxSearches)
+				return next, nil
 			}
 
-			candidates, err := c.searchThreadHeaders(folder, id)
+			candidates, err := c.searchThreadHeaders(folder, id, &w.searches)
 			if err != nil {
-				c.logger.Debug("thread search failed", "folder", folder, "id", id, "err", err)
-				continue
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				// One failure is enough to know the folder's answers
+				// cannot be relied on; asking again for every identifier
+				// would only say so that many times.
+				w.skipped[folder] = true
+				w.warn("folder %q could not be searched: %v", folder, err)
+				break
 			}
 
 			for _, cand := range candidates {
@@ -869,22 +1012,19 @@ func (c *IMAPClient) expandThread(ctx context.Context, folders, frontier []strin
 				if cand.messageID == "" {
 					continue
 				}
-				if _, already := found[cand.messageID]; already {
+				if _, already := w.found[cand.messageID]; already {
 					continue
 				}
-
-				found[cand.messageID] = threadMember{folder: folder, uid: cand.uid}
-				next = append(next, cand.messageID)
-				next = append(next, cand.references...)
-
-				if len(found) >= maxThreadMessages {
-					c.logger.Debug("thread truncated", "limit", maxThreadMessages)
-					return next
+				if w.full() {
+					return next, nil
 				}
+
+				w.add(cand.messageID, threadMember{folder: folder, uid: cand.uid, size: cand.size})
+				next = append(next, w.identifiers(cand.messageID, nil, cand.references)...)
 			}
 		}
 	}
-	return next
+	return next, nil
 }
 
 // searchThreadHeaders finds messages in the selected folder that name id in
@@ -895,7 +1035,7 @@ func (c *IMAPClient) expandThread(ctx context.Context, folders, frontier []strin
 // search matches substrings, so a search for "a@example.org" also finds
 // "ba@example.org" and anything that refers to it. A candidate is kept only
 // when one of its own identifiers is id, exactly.
-func (c *IMAPClient) searchThreadHeaders(folder, id string) ([]threadCandidate, error) {
+func (c *IMAPClient) searchThreadHeaders(folder, id string, searches *int) ([]threadCandidate, error) {
 	// Three searches rather than one with a nested OR. A SEARCH that returns
 	// identifiers is cheap and the FETCH that follows is not, so the union is
 	// what matters, and it is fetched once. Nesting OR is legal but not worth
@@ -904,6 +1044,7 @@ func (c *IMAPClient) searchThreadHeaders(folder, id string) ([]threadCandidate, 
 	seen := map[imap.UID]bool{}
 
 	for _, header := range []string{"Message-Id", "References", "In-Reply-To"} {
+		*searches++
 		data, err := c.client.UIDSearch(&imap.SearchCriteria{
 			Header: []imap.SearchCriteriaHeaderField{{Key: header, Value: id}},
 		}, nil).Wait()
@@ -923,8 +1064,9 @@ func (c *IMAPClient) searchThreadHeaders(folder, id string) ([]threadCandidate, 
 	}
 
 	messages, err := c.client.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{
-		UID:      true,
-		Envelope: true,
+		UID:        true,
+		Envelope:   true,
+		RFC822Size: true,
 		BodySection: []*imap.FetchItemBodySection{{
 			Specifier:    imap.PartSpecifierHeader,
 			HeaderFields: []string{"References"},
@@ -937,7 +1079,7 @@ func (c *IMAPClient) searchThreadHeaders(folder, id string) ([]threadCandidate, 
 
 	candidates := make([]threadCandidate, 0, len(messages))
 	for _, msg := range messages {
-		cand := threadCandidate{uid: uint32(msg.UID)}
+		cand := threadCandidate{uid: uint32(msg.UID), size: msg.RFC822Size}
 		if msg.Envelope != nil {
 			cand.messageID = msg.Envelope.MessageID
 			cand.references = append(cand.references, msg.Envelope.InReplyTo...)
@@ -979,38 +1121,66 @@ func bareMessageID(id string) string {
 	return strings.TrimSpace(id)
 }
 
-// fetchThreadBodies pulls the full message for each member discovery located,
-// oldest first. The target is already in hand and is not fetched twice.
-func (c *IMAPClient) fetchThreadBodies(ctx context.Context, found map[string]threadMember, target *Message) []Message {
-	messages := make([]Message, 0, len(found)+1)
+// fetchBodies pulls the full message for each member discovery located,
+// oldest first. The target is already in hand and is not fetched twice. The
+// only error is the context's; a member that cannot be read is a warning.
+func (w *threadWalk) fetchBodies(ctx context.Context, target *Message) ([]Message, error) {
+	messages := make([]Message, 0, len(w.found)+1)
 	messages = append(messages, *target)
 
-	for id, at := range found {
-		if ctx.Err() != nil {
-			break
+	// Sizes are the server's count of each message's bytes, known from
+	// discovery, so a message that would take the thread past its allowance
+	// is left on the server and not fetched to find out.
+	used := int64(target.Size)
+	leftOut := 0
+
+	for _, id := range w.order {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		if id == target.MessageID {
 			continue
 		}
-
-		msg, err := c.FetchMessage(ctx, at.folder, at.uid, true)
-		if err != nil {
-			c.logger.Debug("thread fetch failed", "folder", at.folder, "uid", at.uid, "err", err)
+		at := w.found[id]
+		if used+at.size > w.opts.MaxBytes {
+			leftOut++
 			continue
 		}
-		msg.Folder = at.folder
+
+		msg, err := w.client.FetchMessage(ctx, at.folder, at.uid, true)
+		if err != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			w.warn("message %d in %s is part of the thread but could not be read: %v", at.uid, at.folder, err)
+			continue
+		}
+		used += at.size
+		if w.opts.DropAttachmentData {
+			dropAttachmentData(msg)
+		}
 		messages = append(messages, *msg)
 	}
+	if leftOut > 0 {
+		w.warn("%d message(s) were left out: the thread holds more than the %d bytes allowed", leftOut, w.opts.MaxBytes)
+	}
 
-	// Identifier breaks the tie so that two runs of the same command agree,
-	// which map iteration on its own would not give.
+	// Identifier breaks the tie so that two runs of the same command agree.
 	slices.SortFunc(messages, func(a, b Message) int {
 		if c := a.Date.Compare(b.Date); c != 0 {
 			return c
 		}
 		return strings.Compare(a.MessageID, b.MessageID)
 	})
-	return messages
+	return messages, nil
+}
+
+// dropAttachmentData lets go of a message's attachment bytes, keeping what
+// describes them: name, type and size.
+func dropAttachmentData(msg *Message) {
+	for i := range msg.Attachments {
+		msg.Attachments[i].Data = nil
+	}
 }
 
 // dedupeIDs returns the non-empty identifiers in ids, each once, leaving out
@@ -1261,22 +1431,31 @@ const (
 	// advances one hop in each direction per round.
 	maxThreadRounds = 16
 
-	// maxThreadMessages is the real bound on the work. It stops a mailing
-	// list or a reference loop turning one command into an unbounded
-	// download.
-	maxThreadMessages = 200
+	// maxThreadRefs is how many of the identifiers one message names are
+	// followed, and threadRefsHead how many of those come from the start of
+	// its References, where the root of the thread is. The rest come from
+	// the end, where its neighbours are.
+	maxThreadRefs  = 50
+	threadRefsHead = 10
+
+	// threadSearchesPerID is what looking for one identifier in one folder
+	// costs: a search of each header that can name it.
+	threadSearchesPerID = 3
 )
 
-// threadMember is where a message was found, before its body is fetched.
+// threadMember is where a message was found, before its body is fetched, and
+// how large the server says it is.
 type threadMember struct {
 	folder string
 	uid    uint32
+	size   int64
 }
 
 // threadCandidate is what discovery learns about a message without reading it:
-// what it calls itself, and what it says came before.
+// what it calls itself, what it says came before, and its size.
 type threadCandidate struct {
 	uid        uint32
+	size       int64
 	messageID  string
 	references []string
 }
