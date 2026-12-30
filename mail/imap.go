@@ -261,6 +261,9 @@ func (c *IMAPClient) FetchMessage(ctx context.Context, folder string, uid uint32
 		return nil, fmt.Errorf("parsing message uid %d: %w", uid, err)
 	}
 	parsed.Envelope = env
+	// Message has a Folder of its own, which hides the envelope's in Go and
+	// in JSON alike, so both are filled.
+	parsed.Folder = env.Folder
 	return parsed, nil
 }
 

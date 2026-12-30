@@ -139,7 +139,10 @@ type Message struct {
 	MessageID   string       `json:"messageId"`
 	InReplyTo   string       `json:"inReplyTo,omitempty"`
 	References  []string     `json:"references,omitempty"`
-	Folder      string       `json:"folder,omitempty"`
+	// Folder is the mailbox the message was fetched from, the same value as
+	// Envelope.Folder. It is the one a reader of msg.Folder or of the JSON
+	// gets, since a field here hides the embedded one of the same name.
+	Folder string `json:"folder,omitempty"`
 	// Warnings records what did not survive parsing intact: a body that
 	// stopped part way, a part read without being decoded, a part skipped
 	// altogether. Empty for the overwhelming majority of mail. When it is not,
