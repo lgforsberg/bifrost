@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"path/filepath"
@@ -92,7 +93,9 @@ func ParseMessage(r io.Reader) (*Message, error) {
 	}
 
 	parts := newPartReader(e)
+	var body bodyBuilder
 	badParts := 0
+	leaf := 0
 	for {
 		p, err := parts.next()
 		if errors.Is(err, io.EOF) {
@@ -112,6 +115,7 @@ func ParseMessage(r io.Reader) (*Message, error) {
 			continue
 		}
 		badParts = 0
+		leaf++
 		if p.err != nil {
 			// A part that could not be decoded but was handed over regardless.
 			// The bytes are undecoded rather than absent, so they are worth
@@ -120,46 +124,221 @@ func ParseMessage(r io.Reader) (*Message, error) {
 		}
 
 		contentType, _, _ := p.header.ContentType()
-		body, readErr := io.ReadAll(p.body)
+		data, readErr := io.ReadAll(p.body)
+		filename := attachmentFilename(p.header)
 
-		if isInlinePart(p.header) {
+		if kind := bodyKind(p.header, contentType); kind != notBody && (filename == "" || !body.has(kind)) {
 			if readErr != nil {
 				// io.ReadAll returns what it managed to read alongside the
 				// error. Keeping that prefix is the whole difference between
 				// a truncated message and an apparently empty one.
 				msg.Warnings = append(msg.Warnings, fmt.Sprintf(
-					"%s part truncated after %d bytes: %v", contentType, len(body), readErr))
+					"%s part truncated after %d bytes: %v", contentType, len(data), readErr))
 			}
-			switch {
-			case strings.HasPrefix(contentType, "text/plain"):
-				if msg.TextBody == "" {
-					msg.TextBody = string(body)
-				}
-			case strings.HasPrefix(contentType, "text/html"):
-				if msg.HTMLBody == "" {
-					msg.HTMLBody = string(body)
-				}
-			}
+			body.add(kind, p.alternative, string(data))
 			continue
 		}
 
-		filename := attachmentFilename(p.header)
+		// Everything that is not the text of the message is kept as an
+		// attachment, whatever it is and however it was labelled: a file, a
+		// picture shown in the text, an invitation. A part that is dropped
+		// here is a part nobody downstream can know was ever there.
+		if filename == "" {
+			filename = fmt.Sprintf("part-%d%s", leaf, extensionFor(contentType))
+		}
 		if readErr != nil {
 			// Surfaced rather than withheld. A partial file is sometimes
 			// still usable, and one that disappears tells the reader nothing
 			// at all; the warning is what says not to trust it.
 			msg.Warnings = append(msg.Warnings, fmt.Sprintf(
-				"attachment %q truncated after %d bytes: %v", filename, len(body), readErr))
+				"attachment %q truncated after %d bytes: %v", filename, len(data), readErr))
 		}
+		contentID := contentIDOf(p.header)
 		msg.Attachments = append(msg.Attachments, Attachment{
 			Filename:    filename,
 			ContentType: contentType,
-			Size:        int64(len(body)),
-			Data:        body,
+			Size:        int64(len(data)),
+			Data:        data,
+			ContentID:   contentID,
+			Inline:      isShownInline(p, contentID),
 		})
 	}
+	msg.TextBody, msg.HTMLBody = body.bodies()
 
 	return msg, nil
+}
+
+// The two renditions a message's text comes in.
+const (
+	notBody = iota
+	plainBody
+	htmlBody
+)
+
+// bodyKind says whether a part is text of the message, and in which
+// rendition. It is the rule go-message's mail reader uses, narrowed to the
+// two types that are prose: a part marked as an attachment never is, and
+// other text types (a calendar, a table, a contact card) are files.
+func bodyKind(h message.Header, contentType string) int {
+	if !isInlinePart(h) {
+		return notBody
+	}
+	switch {
+	case strings.HasPrefix(contentType, "text/plain"):
+		return plainBody
+	case strings.HasPrefix(contentType, "text/html"):
+		return htmlBody
+	}
+	return notBody
+}
+
+// bodyBuilder assembles a message's text from its parts, in order.
+//
+// The text of a message is often spread over several parts: Apple Mail puts
+// a picture between two of them, and a mailing list adds its footer as one
+// more at the end. Parts inside one multipart/alternative are two renditions
+// of the same thing and form one section, with a plain and an HTML side. A
+// part outside any alternative is a section of its own and has one side
+// only.
+type bodyBuilder struct {
+	sections []bodySection
+}
+
+type bodySection struct {
+	alternative int // which multipart/alternative it is, 0 for none
+	plain, html string
+}
+
+func (b *bodyBuilder) has(kind int) bool {
+	for _, s := range b.sections {
+		if (kind == plainBody && s.plain != "") || (kind == htmlBody && s.html != "") {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *bodyBuilder) add(kind, alternative int, text string) {
+	var sec *bodySection
+	if alternative != 0 {
+		for i := range b.sections {
+			if b.sections[i].alternative == alternative {
+				sec = &b.sections[i]
+				break
+			}
+		}
+	}
+	if sec == nil {
+		b.sections = append(b.sections, bodySection{alternative: alternative})
+		sec = &b.sections[len(b.sections)-1]
+	}
+	if kind == plainBody {
+		sec.plain = joinBody(sec.plain, text)
+	} else {
+		sec.html = joinBody(sec.html, text)
+	}
+}
+
+// bodies returns the two renditions. A rendition exists if any section has
+// it; a message that is all plain text has no HTML body, and the other way
+// round. Where one exists, a section that lacks that side is filled in from
+// its other side, so that the footer after an HTML message, or the HTML
+// disclaimer after a plain one, is there whichever rendition is read.
+func (b *bodyBuilder) bodies() (plain, htmlText string) {
+	anyPlain, anyHTML := b.has(plainBody), b.has(htmlBody)
+	for _, s := range b.sections {
+		if anyPlain {
+			side := s.plain
+			if side == "" && s.html != "" {
+				side = htmlToText(s.html)
+			}
+			plain = joinBody(plain, side)
+		}
+		if anyHTML {
+			side := s.html
+			if side == "" && s.plain != "" {
+				side = "<pre>" + html.EscapeString(s.plain) + "</pre>"
+			}
+			htmlText = joinBody(htmlText, side)
+		}
+	}
+	return plain, htmlText
+}
+
+// joinBody puts one piece of text after another, on a line of its own. A
+// single piece is returned exactly as it was written.
+func joinBody(sofar, next string) string {
+	switch {
+	case next == "":
+		return sofar
+	case sofar == "":
+		return next
+	case strings.HasSuffix(sofar, "\n"):
+		return sofar + next
+	}
+	return sofar + "\n" + next
+}
+
+// contentIDOf returns a part's Content-ID without its angle brackets, the
+// form a cid: address uses.
+func contentIDOf(h message.Header) string {
+	id := strings.TrimSpace(h.Get("Content-Id"))
+	return strings.TrimSuffix(strings.TrimPrefix(id, "<"), ">")
+}
+
+// isShownInline reports whether a part that is not body text is meant to be
+// shown as part of the message. Saying so in the disposition is one way.
+// The other is the usual shape of an HTML message with pictures: a
+// multipart/related whose pictures carry a Content-ID and no disposition.
+func isShownInline(p *messagePart, contentID string) bool {
+	disposition, _, _ := p.header.ContentDisposition()
+	switch disposition {
+	case "inline":
+		return true
+	case "attachment":
+		return false
+	}
+	return p.related && contentID != ""
+}
+
+// extensionFor gives a part that came without a name an extension to be
+// saved under. The table is short and fixed on purpose: the system's own
+// tables differ from one machine to the next, and a name should not.
+func extensionFor(contentType string) string {
+	switch contentType {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	case "image/svg+xml":
+		return ".svg"
+	case "application/pdf":
+		return ".pdf"
+	case "text/calendar":
+		return ".ics"
+	case "text/csv":
+		return ".csv"
+	case "text/vcard", "text/x-vcard", "text/directory":
+		return ".vcf"
+	case "text/plain":
+		return ".txt"
+	case "text/html":
+		return ".html"
+	case "message/rfc822":
+		return ".eml"
+	case "application/zip":
+		return ".zip"
+	case "application/json":
+		return ".json"
+	}
+	if strings.HasPrefix(contentType, "text/") {
+		return ".txt"
+	}
+	return ".bin"
 }
 
 // messagePart is one leaf of a message: its header, its body, and whatever
@@ -169,6 +348,14 @@ type messagePart struct {
 	header message.Header
 	body   io.Reader
 	err    error
+
+	// alternative identifies the outermost multipart/alternative the part
+	// sits in, 0 for none. Parts that share one are renditions of the same
+	// text.
+	alternative int
+	// related says the part sits in a multipart/related, where a part with
+	// a Content-ID is there to be shown in the text.
+	related bool
 }
 
 // partReader yields a message's leaf parts.
@@ -188,7 +375,36 @@ type partReader struct {
 	// it over directly is the same thing with less ceremony.
 	single *message.Entity
 
-	stack []message.MultipartReader
+	stack []partLevel
+
+	// alternatives counts the multipart/alternative containers seen so far,
+	// to give each an identity.
+	alternatives int
+}
+
+// partLevel is one multipart container on the way down to a leaf, with what
+// its leaves inherit from it and from the containers around it.
+type partLevel struct {
+	mr          message.MultipartReader
+	alternative int
+	related     bool
+}
+
+// enter describes the level for a multipart nested in parent.
+func (r *partReader) enter(e *message.Entity, mr message.MultipartReader, parent partLevel) partLevel {
+	level := partLevel{mr: mr, alternative: parent.alternative, related: parent.related}
+	switch mediaType, _, _ := e.Header.ContentType(); mediaType {
+	case "multipart/alternative":
+		// The outermost one decides: an alternative inside an alternative
+		// is still part of the same choice.
+		if level.alternative == 0 {
+			r.alternatives++
+			level.alternative = r.alternatives
+		}
+	case "multipart/related":
+		level.related = true
+	}
+	return level
 }
 
 // maxPartDepth bounds nesting. Real mail goes three or four deep at most
@@ -199,7 +415,9 @@ const maxPartDepth = 20
 
 func newPartReader(e *message.Entity) *partReader {
 	if mr := e.MultipartReader(); mr != nil {
-		return &partReader{stack: []message.MultipartReader{mr}}
+		r := &partReader{}
+		r.stack = []partLevel{r.enter(e, mr, partLevel{})}
+		return r
 	}
 	return &partReader{single: e}
 }
@@ -214,9 +432,9 @@ func (r *partReader) next() (*messagePart, error) {
 	}
 
 	for len(r.stack) > 0 {
-		mr := r.stack[len(r.stack)-1]
+		level := r.stack[len(r.stack)-1]
 
-		e, err := mr.NextPart()
+		e, err := level.mr.NextPart()
 		if errors.Is(err, io.EOF) {
 			r.stack = r.stack[:len(r.stack)-1]
 			continue
@@ -234,17 +452,20 @@ func (r *partReader) next() (*messagePart, error) {
 				io.Copy(io.Discard, e.Body)
 				return nil, fmt.Errorf("multipart nested deeper than %d levels", maxPartDepth)
 			}
-			r.stack = append(r.stack, nested)
+			r.stack = append(r.stack, r.enter(e, nested, level))
 			continue
 		}
-		return &messagePart{header: e.Header, body: e.Body, err: err}, nil
+		return &messagePart{
+			header: e.Header, body: e.Body, err: err,
+			alternative: level.alternative, related: level.related,
+		}, nil
 	}
 	return nil, io.EOF
 }
 
-// isInlinePart reports whether a part is body text rather than an attachment,
-// by the rule go-message's mail reader uses: a stated disposition decides it,
-// and text with none stated is body.
+// isInlinePart reports whether a part is presented in the message rather
+// than attached to it, by the rule go-message's mail reader uses: a stated
+// disposition decides it, and text with none stated is inline.
 func isInlinePart(h message.Header) bool {
 	contentType, _, _ := h.ContentType()
 	disposition, _, _ := h.ContentDisposition()

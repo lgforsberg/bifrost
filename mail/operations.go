@@ -327,6 +327,14 @@ func SendDraftWithOptions(ctx context.Context, account AccountConfig, imap *IMAP
 		return SendResult{}, fmt.Errorf("fetching draft: %w", err)
 	}
 
+	// What goes out is rebuilt from what was read, and the draft is removed
+	// once it has gone. Anything the reading lost would be lost for good, so
+	// a draft that was not read in full stays where it is, unsent.
+	if len(msg.Warnings) > 0 {
+		return SendResult{}, fmt.Errorf("%w (%s); it was not sent and is still in %s",
+			ErrDraftIncomplete, strings.Join(msg.Warnings, "; "), draftsFolder)
+	}
+
 	// Re-compose from the parsed draft to ensure well-formed output. The
 	// Message-ID is pinned here so the delivered bytes and the archived Sent
 	// copy, which are composed separately, share one identity.

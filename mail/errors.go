@@ -25,4 +25,10 @@ var (
 	// the caller is being told to get approval, or to say explicitly that it
 	// is not needed.
 	ErrPendingApproval = errors.New("pending approval")
+
+	// ErrDraftIncomplete reports a draft that could not be read in full, so
+	// sending it would deliver less than what was written and then remove
+	// the only complete copy. Nothing was sent or changed when it is
+	// returned; the draft is where it was.
+	ErrDraftIncomplete = errors.New("draft could not be read in full")
 )

@@ -123,7 +123,7 @@ type Folder struct {
 
 ### Attachment
 
-File attachment — `Data` is nil when fetched with `--no-attachments` or listed via envelope.
+Every part of a message that is not its text: files, pictures shown in the text, invitations. `Data` is nil when fetched with `--no-attachments` or listed via envelope.
 
 ```go
 type Attachment struct {
@@ -131,8 +131,14 @@ type Attachment struct {
     ContentType string `json:"contentType"`
     Size        int64  `json:"size"`
     Data        []byte `json:"data,omitempty"`
+    ContentID   string `json:"contentId,omitempty"` // without the angle brackets
+    Inline      bool   `json:"inline,omitempty"`    // shown in the text, not listed beside it
 }
 ```
+
+`ParseMessage` keeps every part. A part with no filename gets one made from its position and type, such as `part-3.ics`. A picture the HTML refers to as `cid:…` carries that name in `ContentID` and has `Inline` set. Text parts beyond the first are joined onto `TextBody` and `HTMLBody` in the order they appear, so a signature or a footer added after the body is part of the body.
+
+`ComposeMessage` writes an attachment with `Inline` and a `ContentID` that the HTML body refers to into a `multipart/related` section next to the text, so the picture shows where it was placed. Every other attachment is written as a file.
 
 ### SendOptions
 
@@ -198,6 +204,8 @@ var ErrSendRejected     // SMTP server rejected the message
 var ErrInvalidConfig    // invalid or missing configuration
 var ErrUnsupported      // the server cannot do this safely; nothing was changed
 var ErrInvalidUID       // UID 0, which names no message; nothing was sent
+var ErrPendingApproval  // the draft is waiting for approval; nothing was sent
+var ErrDraftIncomplete  // part of the draft could not be read; nothing was sent
 ```
 
 Use `errors.Is(err, mail.ErrNotFound)` for matching.

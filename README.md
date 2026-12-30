@@ -232,6 +232,7 @@ Without `--json`, errors print to stderr as `error: <message>`.
 | `CONNECTION_FAILED` | Could not connect to server |
 | `SEND_REJECTED` | SMTP server rejected the message |
 | `PENDING_APPROVAL` | Draft is still tagged `$PendingApproval` |
+| `DRAFT_INCOMPLETE` | Part of the draft could not be read, so it was not sent; the draft is untouched |
 | `UNSUPPORTED` | The server lacks an extension the operation needs to be safe; nothing was changed |
 | `CONFIG_ERROR` | Invalid or missing configuration |
 | `USAGE_ERROR` | Bad command-line usage, including a UID of `0`, which names no message (exit code 2) |

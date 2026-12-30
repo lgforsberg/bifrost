@@ -57,6 +57,11 @@ func TestClassifyError(t *testing.T) {
 			wantCode: "PENDING_APPROVAL",
 			wantExit: 1,
 		},
+		"incomplete draft": {
+			err:      fmt.Errorf("%w (attachment truncated)", mail.ErrDraftIncomplete),
+			wantCode: "DRAFT_INCOMPLETE",
+			wantExit: 1,
+		},
 		"invalid config exits 2": {
 			err:      fmt.Errorf("no accounts: %w", mail.ErrInvalidConfig),
 			wantCode: "CONFIG_ERROR",

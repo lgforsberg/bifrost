@@ -164,11 +164,28 @@ type Folder struct {
 	Attributes []string `json:"attributes,omitempty"`
 }
 
+// Attachment is any part of a message that is not its text: a file attached
+// to it, a picture shown in it, an invitation.
 type Attachment struct {
+	// Filename is the name the sender gave the part. A part that came
+	// without one is given a name from its position and type ("part-3.png"),
+	// so every attachment can be saved and told from the others.
 	Filename    string `json:"filename"`
 	ContentType string `json:"contentType"`
 	Size        int64  `json:"size"`
 	Data        []byte `json:"data,omitempty"`
+
+	// ContentID is the part's Content-ID without the angle brackets, which
+	// is how HTML refers to it: <img src="cid:ContentID">. Empty for most
+	// attachments.
+	ContentID string `json:"contentId,omitempty"`
+
+	// Inline says the part is meant to be shown as part of the message
+	// rather than listed as a file: a picture in the text, a signature
+	// logo. When composing, an inline part the HTML body refers to by its
+	// ContentID is embedded with it; any other is sent alongside the body,
+	// marked inline.
+	Inline bool `json:"inline,omitempty"`
 }
 
 type SendOptions struct {
