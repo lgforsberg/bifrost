@@ -63,7 +63,7 @@ func folderStatus(g *cmdutil.GlobalFlags, name string) error {
 		return output.PrintJSON(g.Out(), status)
 	}
 
-	fmt.Fprintf(g.Out(), "Folder:       %s\n", status.Name)
+	fmt.Fprintf(g.Out(), "Folder:       %s\n", output.Line(status.Name))
 	fmt.Fprintf(g.Out(), "Messages:     %s\n", countOrUnknown(status.Total))
 	fmt.Fprintf(g.Out(), "Unseen:       %s\n", countOrUnknown(status.Unseen))
 	fmt.Fprintf(g.Out(), "UID next:     %d\n", status.UIDNext)
@@ -108,7 +108,7 @@ func folderList(g *cmdutil.GlobalFlags) error {
 			}
 			attrs += ")"
 		}
-		fmt.Fprintf(g.Out(), "%s%s\n", f.Name, attrs)
+		fmt.Fprintf(g.Out(), "%s%s\n", output.Line(f.Name), output.Line(attrs))
 	}
 	return nil
 }

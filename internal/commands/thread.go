@@ -75,7 +75,7 @@ func Thread(g *cmdutil.GlobalFlags, args []string) error {
 	// On stderr in both modes, like every other warning, so that a caller
 	// reading the array still has a way to know it may be short.
 	for _, w := range thread.Warnings {
-		fmt.Fprintf(g.Err(), "warning: thread may be incomplete: %s\n", w)
+		fmt.Fprintf(g.Err(), "warning: thread may be incomplete: %s\n", output.Line(w))
 	}
 
 	if g.JSON {
@@ -93,16 +93,16 @@ func Thread(g *cmdutil.GlobalFlags, args []string) error {
 			fmt.Fprintln(g.Out(), "---")
 		}
 		for _, w := range msg.Warnings {
-			fmt.Fprintf(g.Err(), "warning: uid %d: %s\n", msg.UID, w)
+			fmt.Fprintf(g.Err(), "warning: uid %d: %s\n", msg.UID, output.Line(w))
 		}
 		fmt.Fprintf(g.Out(), "UID:     %d\n", msg.UID)
 		if msg.Folder != "" {
-			fmt.Fprintf(g.Out(), "Folder:  %s\n", msg.Folder)
+			fmt.Fprintf(g.Out(), "Folder:  %s\n", output.Line(msg.Folder))
 		}
-		fmt.Fprintf(g.Out(), "From:    %s\n", msg.From.String())
+		fmt.Fprintf(g.Out(), "From:    %s\n", output.Line(msg.From.String()))
 		fmt.Fprintf(g.Out(), "Date:    %s\n", msg.Date.Format("Mon, 02 Jan 2006 15:04:05 -0700"))
-		fmt.Fprintf(g.Out(), "Subject: %s\n\n", msg.Subject)
-		fmt.Fprintln(g.Out(), msg.TextBody)
+		fmt.Fprintf(g.Out(), "Subject: %s\n\n", output.Line(msg.Subject))
+		fmt.Fprintln(g.Out(), output.Text(msg.TextBody))
 	}
 	return nil
 }

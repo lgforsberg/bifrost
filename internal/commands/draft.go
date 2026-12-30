@@ -179,7 +179,7 @@ func draftSave(g *cmdutil.GlobalFlags, args []string) error {
 		fmt.Fprintln(g.Out(), "Draft saved.")
 	}
 	for _, w := range warnings {
-		fmt.Fprintln(g.Err(), "warning:", w)
+		fmt.Fprintln(g.Err(), "warning:", output.Line(w))
 	}
 	return nil
 }
@@ -301,7 +301,7 @@ func draftUpdate(g *cmdutil.GlobalFlags, args []string) error {
 		fmt.Fprintln(g.Out(), "It is marked for approval.")
 	}
 	for _, w := range warnings {
-		fmt.Fprintln(g.Err(), "warning:", w)
+		fmt.Fprintln(g.Err(), "warning:", output.Line(w))
 	}
 	return nil
 }
@@ -500,7 +500,7 @@ func draftDelete(g *cmdutil.GlobalFlags, args []string) error {
 	if gone {
 		fmt.Fprintln(g.Out(), "Draft permanently deleted.")
 	} else {
-		fmt.Fprintf(g.Out(), "Draft moved to %s.\n", movedTo)
+		fmt.Fprintf(g.Out(), "Draft moved to %s.\n", output.Line(movedTo))
 	}
 	return nil
 }

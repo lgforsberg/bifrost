@@ -122,7 +122,7 @@ func reportSend(g *cmdutil.GlobalFlags, res mail.SendResult, humanMsg string) er
 	}
 
 	for _, w := range res.Warnings {
-		fmt.Fprintf(g.Err(), "warning: %s\n", w)
+		fmt.Fprintf(g.Err(), "warning: %s\n", output.Line(w))
 	}
 	fmt.Fprintln(g.Out(), humanMsg)
 	return nil

@@ -89,40 +89,42 @@ func Read(g *cmdutil.GlobalFlags, args []string) error {
 	// Anything the parser could not read cleanly, before the body it affects.
 	// On stderr like every other warning, so a piped body stays a body.
 	for _, w := range msg.Warnings {
-		fmt.Fprintf(g.Err(), "warning: %s\n", w)
+		fmt.Fprintf(g.Err(), "warning: %s\n", output.Line(w))
 	}
 
+	// From here on nearly everything printed was written by the sender, and
+	// is going to a terminal. See output.Line.
 	fmt.Fprintf(g.Out(), "UID:     %d\n", msg.UID)
-	fmt.Fprintf(g.Out(), "From:    %s\n", msg.From.String())
+	fmt.Fprintf(g.Out(), "From:    %s\n", output.Line(msg.From.String()))
 	if len(msg.ReplyTo) > 0 {
-		fmt.Fprintf(g.Out(), "Reply-To: %s\n", formatAddresses(msg.ReplyTo))
+		fmt.Fprintf(g.Out(), "Reply-To: %s\n", output.Line(formatAddresses(msg.ReplyTo)))
 	}
-	fmt.Fprintf(g.Out(), "To:      %s\n", formatAddresses(msg.To))
+	fmt.Fprintf(g.Out(), "To:      %s\n", output.Line(formatAddresses(msg.To)))
 	if len(msg.Cc) > 0 {
-		fmt.Fprintf(g.Out(), "Cc:      %s\n", formatAddresses(msg.Cc))
+		fmt.Fprintf(g.Out(), "Cc:      %s\n", output.Line(formatAddresses(msg.Cc)))
 	}
 	// Only ever set on a draft or a Sent copy, where the sender needs to see
 	// who was blind-copied.
 	if len(msg.Bcc) > 0 {
-		fmt.Fprintf(g.Out(), "Bcc:     %s\n", formatAddresses(msg.Bcc))
+		fmt.Fprintf(g.Out(), "Bcc:     %s\n", output.Line(formatAddresses(msg.Bcc)))
 	}
 	fmt.Fprintf(g.Out(), "Date:    %s\n", msg.Date.Format("Mon, 02 Jan 2006 15:04:05 -0700"))
-	fmt.Fprintf(g.Out(), "Subject: %s\n", msg.Subject)
+	fmt.Fprintf(g.Out(), "Subject: %s\n", output.Line(msg.Subject))
 	if len(msg.Attachments) > 0 {
 		fmt.Fprintf(g.Out(), "Attachments: ")
 		for i, att := range msg.Attachments {
 			if i > 0 {
 				fmt.Fprint(g.Out(), ", ")
 			}
-			fmt.Fprintf(g.Out(), "%s (%s, %d bytes)", att.Filename, att.ContentType, att.Size)
+			fmt.Fprintf(g.Out(), "%s (%s, %d bytes)", output.Line(att.Filename), output.Line(att.ContentType), att.Size)
 		}
 		fmt.Fprintln(g.Out())
 	}
 	for _, s := range saved {
-		fmt.Fprintf(g.Out(), "Saved:   %s\n", s.Path)
+		fmt.Fprintf(g.Out(), "Saved:   %s\n", output.Line(s.Path))
 	}
 	fmt.Fprintln(g.Out())
-	fmt.Fprintln(g.Out(), msg.TextBody)
+	fmt.Fprintln(g.Out(), output.Text(msg.TextBody))
 	return nil
 }
 

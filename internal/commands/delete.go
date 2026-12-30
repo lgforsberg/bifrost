@@ -64,7 +64,7 @@ func Delete(g *cmdutil.GlobalFlags, args []string) error {
 	if gone {
 		fmt.Fprintf(g.Out(), "Permanently deleted %d message(s).\n", len(v.Existing))
 	} else {
-		fmt.Fprintf(g.Out(), "Moved %d message(s) to %s.\n", len(v.Existing), movedTo)
+		fmt.Fprintf(g.Out(), "Moved %d message(s) to %s.\n", len(v.Existing), output.Line(movedTo))
 	}
 	return nil
 }

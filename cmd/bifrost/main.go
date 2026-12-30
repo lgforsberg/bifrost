@@ -350,7 +350,9 @@ func handleError(g *cmdutil.GlobalFlags, err error) {
 			Message: err.Error(),
 		})
 	} else {
-		fmt.Fprintf(g.Err(), "error: %v\n", err)
+		// An error can quote a server's answer or name a folder, neither
+		// of which this program wrote.
+		fmt.Fprintf(g.Err(), "error: %s\n", output.Text(err.Error()))
 	}
 	os.Exit(exitCode)
 }
