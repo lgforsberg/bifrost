@@ -887,9 +887,14 @@ func (c *IMAPClient) expandThread(ctx context.Context, folders, frontier []strin
 	return next
 }
 
-// searchThreadHeaders finds messages in the selected folder that mention id in
+// searchThreadHeaders finds messages in the selected folder that name id in
 // any of the three headers that tie a thread together, and reads back only
 // enough of each to carry on.
+//
+// What the server returns is a list of candidates, not of members. HEADER
+// search matches substrings, so a search for "a@example.org" also finds
+// "ba@example.org" and anything that refers to it. A candidate is kept only
+// when one of its own identifiers is id, exactly.
 func (c *IMAPClient) searchThreadHeaders(folder, id string) ([]threadCandidate, error) {
 	// Three searches rather than one with a nested OR. A SEARCH that returns
 	// identifiers is cheap and the FETCH that follows is not, so the union is
@@ -941,9 +946,37 @@ func (c *IMAPClient) searchThreadHeaders(folder, id string) ([]threadCandidate, 
 			cand.references = append(cand.references, referencesFrom(section.Bytes)...)
 			break
 		}
+		if !cand.names(id) {
+			continue
+		}
 		candidates = append(candidates, cand)
 	}
 	return candidates, nil
+}
+
+// names reports whether the candidate is the message called id, or says that
+// id came before it.
+func (cand threadCandidate) names(id string) bool {
+	id = bareMessageID(id)
+	if id == "" {
+		return false
+	}
+	if bareMessageID(cand.messageID) == id {
+		return true
+	}
+	return slices.ContainsFunc(cand.references, func(ref string) bool {
+		return bareMessageID(ref) == id
+	})
+}
+
+// bareMessageID is an identifier without the angle brackets and space it is
+// written with in a header, so that two spellings of one identifier compare
+// equal. Nothing else is folded: the part before the @ is case-sensitive.
+func bareMessageID(id string) string {
+	id = strings.TrimSpace(id)
+	id = strings.TrimPrefix(id, "<")
+	id = strings.TrimSuffix(id, ">")
+	return strings.TrimSpace(id)
 }
 
 // fetchThreadBodies pulls the full message for each member discovery located,
