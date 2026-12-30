@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -17,6 +18,13 @@ import (
 // person, which is the intent: the CLI never blocks on interactive input, so
 // neither may a helper it runs.
 const defaultTokenTimeout = 30 * time.Second
+
+// tokenWaitDelay is how long a helper's output is waited for once the helper
+// itself is gone: stopped at its deadline, or finished. Anything the helper
+// started inherits its output and keeps it open, and reading to the end of it
+// means waiting for that program too, however long it runs. After this long
+// the output is closed and what has been read is what there is.
+const tokenWaitDelay = 2 * time.Second
 
 // maxStderrDetail caps how much of a failing helper's diagnostics is kept.
 // Enough to carry a real message, not enough to bury the reader under a stack
@@ -94,8 +102,16 @@ func tokenCommandSource(argv []string, timeout time.Duration) mail.TokenSource {
 		// No stdin: a helper that decides to prompt should fail rather than
 		// wait, and Bifrost's own stdin may be a message body being piped in.
 		cmd.Stdin = nil
+		cmd.WaitDelay = tokenWaitDelay
 
-		if err := cmd.Run(); err != nil {
+		err := cmd.Run()
+		if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+			// The helper exited cleanly and in time; it is something it
+			// left running that still held its output. Whatever it printed
+			// before exiting is its answer.
+			err = nil
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return "", fmt.Errorf("token command %s did not finish within %s: %w",
 					name, timeout, mail.ErrAuthFailed)

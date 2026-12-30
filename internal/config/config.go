@@ -69,6 +69,26 @@ type Config struct {
 	Defaults       Defaults
 	Accounts       []mail.AccountConfig
 	defaultAccount int // index of account with "default": true, or -1
+
+	// tokenCommands holds each account's token command, by its index in
+	// Accounts, for SetTimeout to build the token source again.
+	tokenCommands map[int][]string
+}
+
+// SetTimeout makes d the timeout of every account, in place of what the
+// config file said. It is how --timeout is applied.
+//
+// Setting AccountConfig.Timeout alone is not enough. An account's token
+// command was given its deadline when the file was read, so it is given the
+// new one here: a caller that said how long to wait meant the helper too, and
+// a helper that stalls is otherwise waited for as long as the file allowed.
+func (c *Config) SetTimeout(d time.Duration) {
+	for i := range c.Accounts {
+		c.Accounts[i].Timeout = d
+		if argv, ok := c.tokenCommands[i]; ok {
+			c.Accounts[i].TokenSource = tokenCommandSource(argv, d)
+		}
+	}
 }
 
 func Load(path string) (*Config, error) {
@@ -135,6 +155,10 @@ func Load(path string) (*Config, error) {
 		var tokenSource mail.TokenSource
 		if len(acct.TokenCommand) > 0 {
 			tokenSource = tokenCommandSource(acct.TokenCommand, timeout)
+			if cfg.tokenCommands == nil {
+				cfg.tokenCommands = map[int][]string{}
+			}
+			cfg.tokenCommands[len(cfg.Accounts)] = acct.TokenCommand
 		}
 
 		cfg.Accounts = append(cfg.Accounts, mail.AccountConfig{

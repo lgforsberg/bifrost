@@ -158,9 +158,7 @@ func main() {
 	// point has to know the flag exists. A timeout named on the command line
 	// beats whatever the config said, for this invocation only.
 	if globals.Timeout > 0 {
-		for i := range cfg.Accounts {
-			cfg.Accounts[i].Timeout = globals.Timeout
-		}
+		cfg.SetTimeout(globals.Timeout)
 	}
 	globals.Config = cfg
 

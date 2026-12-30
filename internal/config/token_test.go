@@ -324,3 +324,122 @@ func TestTokenCommandSource_NoDiagnosticsNoHint(t *testing.T) {
 		t.Errorf("error = %v, want one that does not point at --verbose", err)
 	}
 }
+
+// A helper is often a wrapper script. Stopping the wrapper at the deadline
+// does not stop what it started, and that program still holds the wrapper's
+// output open. Waiting for the output to close would then wait for it, which
+// is the hang the timeout is there to prevent.
+func TestTokenCommandSource_TimeoutHoldsWhenTheHelperLeavesAChild(t *testing.T) {
+	start := time.Now()
+	// The shell runs sleep as a child and waits for it, rather than
+	// becoming it, because there is a command after it.
+	_, err := tokenCommandSource([]string{"sh", "-c", "sleep 20; true"}, 200*time.Millisecond)(context.Background())
+
+	if err == nil {
+		t.Fatal("a helper that never finished returned a token")
+	}
+	if !strings.Contains(err.Error(), "did not finish within 200ms") {
+		t.Errorf("error = %v, want it to say the helper ran out of time", err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("waited %s for a helper with a 200ms timeout", elapsed)
+	}
+}
+
+// A helper that printed its token and exited has done its job, even when
+// something it started in the background is still running.
+func TestTokenCommandSource_ABackgroundChildDoesNotHoldTheTokenUp(t *testing.T) {
+	start := time.Now()
+	token, err := tokenCommandSource([]string{"sh", "-c", "printf tok; sleep 20 &"}, 30*time.Second)(context.Background())
+
+	if err != nil {
+		t.Fatalf("token source: %v", err)
+	}
+	if token != "tok" {
+		t.Errorf("token = %q, want tok", token)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("waited %s for a helper that had already exited", elapsed)
+	}
+}
+
+// --timeout is how long to wait for anything, on this run. The helper's
+// deadline is decided when the config is read, which is before the flag is
+// applied, so applying the flag has to reach the helper too.
+func TestSetTimeout_ReachesTheTokenCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	contents := `{
+		"accounts": [
+			{
+				"address": "oauth@example.com",
+				"imap": {"host": "imap.example.com"},
+				"smtp": {"host": "smtp.example.com"},
+				"authMechanism": "xoauth2",
+				"tokenCommand": ["sleep", "20"],
+				"timeout": "60s"
+			},
+			{
+				"address": "password@example.com",
+				"imap": {"host": "imap.example.com"},
+				"smtp": {"host": "smtp.example.com"},
+				"password": "secret"
+			}
+		]
+	}`
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	cfg.SetTimeout(200 * time.Millisecond)
+
+	for _, acct := range cfg.Accounts {
+		if acct.Timeout != 200*time.Millisecond {
+			t.Errorf("%s: timeout = %v, want 200ms", acct.Address, acct.Timeout)
+		}
+	}
+	if cfg.Accounts[1].TokenSource != nil {
+		t.Errorf("the password account was given a token source")
+	}
+
+	start := time.Now()
+	_, err = cfg.Accounts[0].TokenSource(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "did not finish within 200ms") {
+		t.Errorf("error = %v, want the helper cut off at 200ms", err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("waited %s, want the timeout from the command line to have applied", elapsed)
+	}
+}
+
+// A longer timeout on the command line lengthens the helper's too.
+func TestSetTimeout_CanLengthenTheTokenCommandsTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	contents := `{
+		"accounts": [{
+			"address": "oauth@example.com",
+			"imap": {"host": "imap.example.com"},
+			"smtp": {"host": "smtp.example.com"},
+			"authMechanism": "xoauth2",
+			"tokenCommand": ["sh", "-c", "sleep 1; printf tok"],
+			"timeout": "100ms"
+		}]
+	}`
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	cfg.SetTimeout(20 * time.Second)
+
+	token, err := cfg.Accounts[0].TokenSource(context.Background())
+	if err != nil || token != "tok" {
+		t.Errorf("token = %q, error = %v, want the helper given time to finish", token, err)
+	}
+}
