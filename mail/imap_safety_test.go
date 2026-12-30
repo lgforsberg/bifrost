@@ -188,3 +188,90 @@ func TestDeleteMessages_WithoutUIDPlusMarksNothing(t *testing.T) {
 		t.Errorf("the message is marked \\Deleted: %v", flags)
 	}
 }
+
+// UID 0 names no message, and the wire encoding of a UID set writes it as
+// "*", the newest message in the folder. Every call that takes a UID has to
+// refuse it before a command is built.
+func TestUIDZero_IsRefusedBeforeAnythingIsSent(t *testing.T) {
+	trace := &commandTrace{}
+	client, _ := newTestIMAPClientWithHooks(t, AccountConfig{}, testimap.Hooks{Trace: trace.record})
+	ctx := context.Background()
+	if err := client.CreateFolder(ctx, "Archive"); err != nil {
+		t.Fatal(err)
+	}
+	newest := appendTestMessageWithFlags(t, client, "INBOX", "Newest", nil)
+
+	calls := map[string]func() error{
+		"DeleteMessages":  func() error { return client.DeleteMessages(ctx, "INBOX", []uint32{0}) },
+		"DeleteMessage":   func() error { return client.DeleteMessage(ctx, "INBOX", 0) },
+		"MoveMessages":    func() error { return client.MoveMessages(ctx, []uint32{newest, 0}, "INBOX", "Archive") },
+		"MarkReadBatch":   func() error { return client.MarkReadBatch(ctx, "INBOX", []uint32{0}) },
+		"MarkUnreadBatch": func() error { return client.MarkUnreadBatch(ctx, "INBOX", []uint32{0}) },
+		"FlagBatch":       func() error { return client.FlagBatch(ctx, "INBOX", []uint32{0}) },
+		"AddKeyword":      func() error { return client.AddKeyword(ctx, "INBOX", []uint32{0}, "$Label") },
+		"RemoveKeyword":   func() error { return client.RemoveKeyword(ctx, "INBOX", []uint32{0}, "$Label") },
+		"FetchFlags":      func() error { _, err := client.FetchFlags(ctx, "INBOX", 0); return err },
+		"FetchMessage":    func() error { _, err := client.FetchMessage(ctx, "INBOX", 0, true); return err },
+		"FetchRaw":        func() error { _, err := client.FetchRaw(ctx, "INBOX", 0, true); return err },
+		"CheckUIDsExist":  func() error { _, err := client.CheckUIDsExist(ctx, "INBOX", []uint32{0}); return err },
+		"TrashMessages":   func() error { _, err := TrashMessages(ctx, client, "INBOX", []uint32{0}); return err },
+		"Archive":         func() error { return Archive(ctx, client, "INBOX", []uint32{0}) },
+	}
+	for name, call := range calls {
+		if err := call(); !errors.Is(err, ErrInvalidUID) {
+			t.Errorf("%s with UID 0: error = %v, want ErrInvalidUID", name, err)
+		}
+	}
+
+	if got := trace.seen(); len(got) != 0 {
+		t.Errorf("the server was sent %v", got)
+	}
+	if got := existing(t, client, "INBOX", newest); len(got) != 1 {
+		t.Fatal("the newest message is gone")
+	}
+	if flags := flagsOf(t, client, "INBOX", newest); len(flags) != 0 {
+		t.Errorf("the newest message was touched: flags %v", flags)
+	}
+}
+
+// A server without UIDPLUS files the message and does not say where.
+// AppendMessage reports that as UID 0, which callers must read as "unknown".
+func TestAppendMessage_WithoutAppendUIDReportsZero(t *testing.T) {
+	client, _ := newTestIMAPClientWithHooks(t, AccountConfig{}, testimap.Hooks{OmitAppendUID: true})
+
+	uid, err := client.AppendMessage(context.Background(), "INBOX",
+		[]byte("Subject: Filed\r\n\r\nBody\r\n"), nil)
+	if err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+	if uid != 0 {
+		t.Errorf("uid = %d, want 0 for unknown", uid)
+	}
+}
+
+// SaveDraft is asked for the UID so the draft can be sent, revised or deleted
+// later, so when the server does not volunteer it the draft is looked up by
+// the Message-ID it was saved with.
+func TestSaveDraft_FindsItsUIDWhenTheServerDoesNotSay(t *testing.T) {
+	client, _ := newTestIMAPClientWithHooks(t, AccountConfig{}, testimap.Hooks{OmitAppendUID: true})
+	ctx := context.Background()
+
+	if _, err := SaveDraft(ctx, client, testSendOptions("An earlier draft")); err != nil {
+		t.Fatalf("SaveDraft: %v", err)
+	}
+	uid, err := SaveDraft(ctx, client, testSendOptions("The draft"))
+	if err != nil {
+		t.Fatalf("SaveDraft: %v", err)
+	}
+	if uid == 0 {
+		t.Fatal("SaveDraft returned UID 0 although the draft can be found")
+	}
+
+	msg, err := client.FetchMessage(ctx, "Drafts", uid, true)
+	if err != nil {
+		t.Fatalf("FetchMessage(%d): %v", uid, err)
+	}
+	if msg.Subject != "The draft" {
+		t.Errorf("UID %d is %q, want the draft just saved", uid, msg.Subject)
+	}
+}

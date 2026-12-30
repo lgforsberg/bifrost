@@ -142,16 +142,41 @@ func draftSave(g *cmdutil.GlobalFlags, args []string) error {
 		status = "pending_approval"
 	}
 
+	// Saved, but the server would not say as what and the draft could not be
+	// found again. Reported as no UID at all rather than as 0, which a caller
+	// might hand to the next command.
+	var warnings []string
+	if uid == 0 {
+		warnings = append(warnings,
+			"the draft was saved, but the server did not report its UID; find it with 'draft list'")
+	}
+
 	if g.JSON {
-		return output.PrintJSON(g.Out(), map[string]any{"status": status, "uid": uid})
-	} else {
-		if *approval {
-			fmt.Fprintln(g.Out(), "Draft saved and marked for approval.")
-		} else {
-			fmt.Fprintln(g.Out(), "Draft saved.")
+		result := map[string]any{"status": status, "uid": uidOrNull(uid)}
+		if len(warnings) > 0 {
+			result["warnings"] = warnings
 		}
+		return output.PrintJSON(g.Out(), result)
+	}
+
+	if *approval {
+		fmt.Fprintln(g.Out(), "Draft saved and marked for approval.")
+	} else {
+		fmt.Fprintln(g.Out(), "Draft saved.")
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(g.Err(), "warning:", w)
 	}
 	return nil
+}
+
+// uidOrNull is the JSON value for a UID that may not be known: the number, or
+// null. Zero is not a UID and is never printed as one.
+func uidOrNull(uid uint32) any {
+	if uid == 0 {
+		return nil
+	}
+	return uid
 }
 
 // draftUpdate replaces a draft with a revised one. IMAP cannot alter a stored
@@ -218,11 +243,23 @@ func draftUpdate(g *cmdutil.GlobalFlags, args []string) error {
 	// The revision is saved by this point. A failure to remove what it
 	// replaced leaves two drafts, which is worth reporting but is not worth
 	// failing over: retrying would append a third.
+	//
+	// The old draft goes only once the revision can be named. Where the
+	// server would not say which message the revision became, and it could
+	// not be found again, nothing shows that it is the draft just described,
+	// so the old one stays and the caller is told there are two.
 	var warnings []string
-	if err := client.DeleteMessage(g.Ctx, folder, old); err != nil {
+	switch {
+	case uid == 0:
 		warnings = append(warnings,
-			fmt.Sprintf("the revision was saved as uid %d, but draft %d is still in %s: %v",
-				uid, old, folder, err))
+			fmt.Sprintf("the revision was saved, but the server did not report its UID, so draft %d was left in %s; find the revision with 'draft list' and delete the old one yourself",
+				old, folder))
+	default:
+		if err := client.DeleteMessage(g.Ctx, folder, old); err != nil {
+			warnings = append(warnings,
+				fmt.Sprintf("the revision was saved as uid %d, but draft %d is still in %s: %v",
+					uid, old, folder, err))
+		}
 	}
 
 	status := "updated"
@@ -231,14 +268,18 @@ func draftUpdate(g *cmdutil.GlobalFlags, args []string) error {
 	}
 
 	if g.JSON {
-		result := map[string]any{"status": status, "uid": uid, "previousUid": old}
+		result := map[string]any{"status": status, "uid": uidOrNull(uid), "previousUid": old}
 		if len(warnings) > 0 {
 			result["warnings"] = warnings
 		}
 		return output.PrintJSON(g.Out(), result)
 	}
 
-	fmt.Fprintf(g.Out(), "Draft %d replaced by %d.\n", old, uid)
+	if uid == 0 {
+		fmt.Fprintf(g.Out(), "Revision of draft %d saved.\n", old)
+	} else {
+		fmt.Fprintf(g.Out(), "Draft %d replaced by %d.\n", old, uid)
+	}
 	if pending {
 		fmt.Fprintln(g.Out(), "It is marked for approval.")
 	}

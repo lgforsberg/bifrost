@@ -38,8 +38,15 @@ type testCLI struct {
 
 func newTestCLI(t *testing.T) *testCLI {
 	t.Helper()
+	return newTestCLIWithHooks(t, testimap.Hooks{})
+}
 
-	srv := testimap.Start(t, testAddress, testPassword, testimap.Hooks{})
+// newTestCLIWithHooks is newTestCLI against a server that misbehaves in the
+// ways the hooks describe.
+func newTestCLIWithHooks(t *testing.T, hooks testimap.Hooks) *testCLI {
+	t.Helper()
+
+	srv := testimap.Start(t, testAddress, testPassword, hooks)
 
 	// A config file rather than a hand-built struct, so account resolution and
 	// the defaults are exercised too. SMTP points nowhere: these tests do not
@@ -1282,5 +1289,127 @@ func TestDraft_UpdateNeedsAUID(t *testing.T) {
 	err := Draft(cli.g, []string{"update", "--to", "bob@example.com", "--subject", "x", "--body", "y"})
 	if err == nil || !strings.HasPrefix(err.Error(), "usage:") {
 		t.Errorf("error = %v, want a usage error", err)
+	}
+}
+
+// UID 0 is not a message. On the wire it becomes "*", the newest message in
+// the folder, so every command that takes a UID has to stop it at the door.
+func TestUIDZero_IsAUsageErrorEverywhere(t *testing.T) {
+	cli := newTestCLI(t)
+	cli.seed(t, "INBOX", "older", "newest")
+	cli.seed(t, "Drafts", "a draft")
+
+	commands := map[string]func() error{
+		"read":          func() error { return Read(cli.g, []string{"0"}) },
+		"thread":        func() error { return Thread(cli.g, []string{"0"}) },
+		"delete":        func() error { return Delete(cli.g, []string{"0"}) },
+		"delete many":   func() error { return Delete(cli.g, []string{"1", "0"}) },
+		"archive":       func() error { return Archive(cli.g, []string{"0"}) },
+		"move":          func() error { return Move(cli.g, []string{"0", "Archive"}) },
+		"mark-read":     func() error { return MarkRead(cli.g, []string{"0"}) },
+		"mark-unread":   func() error { return MarkUnread(cli.g, []string{"0"}) },
+		"flag":          func() error { return Flag(cli.g, []string{"0"}) },
+		"draft send":    func() error { return Draft(cli.g, []string{"send", "0"}) },
+		"draft approve": func() error { return Draft(cli.g, []string{"approve", "0"}) },
+		"draft delete":  func() error { return Draft(cli.g, []string{"delete", "0"}) },
+		"draft update": func() error {
+			return Draft(cli.g, []string{"update", "--to", "bob@example.com", "--subject", "s", "--body", "b", "0"})
+		},
+	}
+	for name, run := range commands {
+		err := run()
+		if err == nil || !strings.HasPrefix(err.Error(), "usage:") {
+			t.Errorf("%s 0: error = %v, want a usage error", name, err)
+		}
+	}
+
+	// Nothing was acted on in place of the message that was not named.
+	cli.out.Reset()
+	if err := Inbox(cli.g, nil); err != nil {
+		t.Fatalf("inbox: %v", err)
+	}
+	if got := len(cli.decodeArray(t)); got != 2 {
+		t.Errorf("INBOX holds %d messages, want both still there", got)
+	}
+}
+
+// A server without UIDPLUS saves a draft without saying which UID it got.
+// The draft is found again by its Message-ID, so the caller still gets a UID
+// it can use, and a revision still replaces what it revises.
+func TestDraft_WithoutAppendUIDStillIdentifiesTheDraft(t *testing.T) {
+	cli := newTestCLIWithHooks(t, testimap.Hooks{OmitAppendUID: true})
+
+	if err := Draft(cli.g, []string{"save", "--to", "bob@example.com",
+		"--subject", "First try", "--body", "Rough"}); err != nil {
+		t.Fatalf("draft save: %v", err)
+	}
+	saved := cli.decodeObject(t)
+	first, ok := saved["uid"].(float64)
+	if !ok || first == 0 {
+		t.Fatalf("uid = %v, want the draft's UID", saved["uid"])
+	}
+
+	cli.out.Reset()
+	if err := Draft(cli.g, []string{"update", "--to", "bob@example.com",
+		"--subject", "Second try", "--body", "Polished", fmt.Sprint(int(first))}); err != nil {
+		t.Fatalf("draft update: %v", err)
+	}
+	updated := cli.decodeObject(t)
+	if second, ok := updated["uid"].(float64); !ok || second == 0 || second == first {
+		t.Errorf("uid = %v, want the revision's own UID", updated["uid"])
+	}
+
+	cli.out.Reset()
+	if err := Draft(cli.g, []string{"list"}); err != nil {
+		t.Fatalf("draft list: %v", err)
+	}
+	drafts := cli.decodeArray(t)
+	if len(drafts) != 1 || drafts[0]["subject"] != "Second try" {
+		t.Errorf("Drafts = %v, want only the revision", drafts)
+	}
+}
+
+// When the revision cannot be identified at all, the draft it was meant to
+// replace stays. Two drafts and a warning is a nuisance; deleting the old one
+// on the strength of a UID nobody has is how a draft goes missing.
+func TestDraft_UpdateKeepsTheOldDraftWhenTheRevisionIsUnidentified(t *testing.T) {
+	cli := newTestCLIWithHooks(t, testimap.Hooks{OmitAppendUID: true, RefuseSearch: true})
+
+	if err := Draft(cli.g, []string{"save", "--to", "bob@example.com",
+		"--subject", "First try", "--body", "Rough"}); err != nil {
+		t.Fatalf("draft save: %v", err)
+	}
+	saved := cli.decodeObject(t)
+	if uid, present := saved["uid"]; !present || uid != nil {
+		t.Errorf("uid = %v (present %v), want null: saved, UID unknown", uid, present)
+	}
+	if saved["status"] != "saved" {
+		t.Errorf("status = %v, want saved", saved["status"])
+	}
+	if warnings, _ := saved["warnings"].([]any); len(warnings) != 1 {
+		t.Errorf("warnings = %v, want one saying the UID is unknown", saved["warnings"])
+	}
+
+	// The memory server numbers from 1, and this is the only draft.
+	cli.out.Reset()
+	err := Draft(cli.g, []string{"update", "--to", "bob@example.com",
+		"--subject", "Second try", "--body", "Polished", "1"})
+	if err != nil {
+		t.Fatalf("draft update: %v", err)
+	}
+	updated := cli.decodeObject(t)
+	if uid, present := updated["uid"]; !present || uid != nil {
+		t.Errorf("uid = %v (present %v), want null", uid, present)
+	}
+	if warnings, _ := updated["warnings"].([]any); len(warnings) != 1 {
+		t.Errorf("warnings = %v, want one saying the old draft was kept", updated["warnings"])
+	}
+
+	cli.out.Reset()
+	if err := Draft(cli.g, []string{"list"}); err != nil {
+		t.Fatalf("draft list: %v", err)
+	}
+	if drafts := cli.decodeArray(t); len(drafts) != 2 {
+		t.Errorf("Drafts holds %d messages, want the old draft and the revision: %v", len(drafts), drafts)
 	}
 }

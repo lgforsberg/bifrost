@@ -367,6 +367,13 @@ func classifyError(g *cmdutil.GlobalFlags, err error) (code string, exitCode int
 		return "USAGE_ERROR", 2, err
 	}
 
+	// A UID that cannot name a message is a mistake in what was asked for,
+	// wherever it was caught. The commands refuse it while parsing; this is
+	// for one that reaches the library some other way.
+	if errors.Is(err, mail.ErrInvalidUID) {
+		return "USAGE_ERROR", 2, err
+	}
+
 	// An interrupt drops the connection underneath the running command, so
 	// whatever error surfaced is a symptom rather than the cause.
 	if g.Ctx != nil && g.Ctx.Err() != nil {

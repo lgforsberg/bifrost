@@ -197,6 +197,7 @@ var ErrConnectionFailed // could not connect to server
 var ErrSendRejected     // SMTP server rejected the message
 var ErrInvalidConfig    // invalid or missing configuration
 var ErrUnsupported      // the server cannot do this safely; nothing was changed
+var ErrInvalidUID       // UID 0, which names no message; nothing was sent
 ```
 
 Use `errors.Is(err, mail.ErrNotFound)` for matching.
@@ -294,7 +295,9 @@ func (c *IMAPClient) SearchFoldersPage(ctx context.Context, folders []string, cr
 
 `MoveMessages` uses the server's MOVE. Where there is none it copies, waits for the copy to succeed, and only then marks the originals `\Deleted` and expunges exactly those UIDs, so a failed copy leaves the source untouched. That last step, like `DeleteMessages`, needs UID EXPUNGE (UIDPLUS or IMAP4rev2). A server without it gets `ErrUnsupported` before anything is sent, since the alternative is a plain EXPUNGE that removes every message in the folder marked `\Deleted` by anyone.
 
-`AppendMessage` returns the server-assigned UID (via UIDPLUS). `CheckUIDsExist` returns the subset of UIDs that exist in the folder.
+`AppendMessage` returns the server-assigned UID (via UIDPLUS). On a server that does not report one it returns 0 with a nil error, meaning saved with the UID unknown. `SaveDraft` goes one step further and looks the draft up by its Message-ID, returning 0 only if that finds nothing.
+
+UIDs start at 1. Every call that takes a UID refuses 0 with `ErrInvalidUID` before sending anything, because a 0 in a UID set reaches the server as `*`, its newest message. `CheckUIDsExist` returns the subset of UIDs that exist in the folder.
 
 `SearchFoldersPage` runs one search over several folders and merges the results, ordered by date and limited across the merge rather than per folder. `Total` counts every match in every folder. The folders are searched in turn on the one connection, IMAP having a single selected mailbox. Every `Envelope` carries its `Folder`, which a merged result cannot be acted on without: a UID identifies a message only inside one mailbox.
 

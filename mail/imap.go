@@ -268,6 +268,10 @@ func (c *IMAPClient) FetchRaw(ctx context.Context, folder string, uid uint32, pe
 func (c *IMAPClient) fetchSource(ctx context.Context, folder string, uid uint32, peek bool) ([]byte, Envelope, error) {
 	c.logger.Debug("fetching message", "folder", folder, "uid", uid, "peek", peek)
 
+	if err := checkUIDs(uid); err != nil {
+		return nil, Envelope{}, err
+	}
+
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return nil, Envelope{}, fmt.Errorf("SELECT %s: %w", folder, err)
 	}
@@ -315,6 +319,10 @@ func (c *IMAPClient) fetchSource(ctx context.Context, folder string, uid uint32,
 // these messages armed for the next client that expunges.
 func (c *IMAPClient) DeleteMessages(ctx context.Context, folder string, uids []uint32) error {
 	c.logger.Debug("deleting messages", "folder", folder, "uids", uids)
+
+	if err := checkUIDs(uids...); err != nil {
+		return err
+	}
 
 	if !c.client.Caps().Has(imap.CapUIDPlus) {
 		return fmt.Errorf("deleting single messages from %s needs UID EXPUNGE, which this server does not offer: %w", folder, ErrUnsupported)
@@ -364,6 +372,10 @@ func (c *IMAPClient) DeleteMessage(ctx context.Context, folder string, uid uint3
 // has marked \Deleted.
 func (c *IMAPClient) MoveMessages(ctx context.Context, uids []uint32, from, to string) error {
 	c.logger.Debug("moving messages", "from", from, "to", to, "uids", uids)
+
+	if err := checkUIDs(uids...); err != nil {
+		return err
+	}
 
 	caps := c.client.Caps()
 	hasMove := caps.Has(imap.CapMove)
@@ -442,6 +454,9 @@ func (c *IMAPClient) RemoveKeyword(ctx context.Context, folder string, uids []ui
 // FetchFlags reads the flags of one message without pulling its body, for
 // deciding what to do with a message rather than reading it.
 func (c *IMAPClient) FetchFlags(ctx context.Context, folder string, uid uint32) ([]string, error) {
+	if err := checkUIDs(uid); err != nil {
+		return nil, err
+	}
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return nil, fmt.Errorf("SELECT %s: %w", folder, err)
 	}
@@ -465,6 +480,9 @@ func (c *IMAPClient) FetchFlags(ctx context.Context, folder string, uid uint32) 
 }
 
 func (c *IMAPClient) storeFlags(folder string, uids []uint32, op imap.StoreFlagsOp, flag imap.Flag) error {
+	if err := checkUIDs(uids...); err != nil {
+		return err
+	}
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		return fmt.Errorf("SELECT %s: %w", folder, err)
 	}
@@ -481,6 +499,9 @@ func (c *IMAPClient) storeFlags(folder string, uids []uint32, op imap.StoreFlags
 
 // CheckUIDsExist returns which of the given UIDs actually exist in the folder.
 func (c *IMAPClient) CheckUIDsExist(ctx context.Context, folder string, uids []uint32) ([]uint32, error) {
+	if err := checkUIDs(uids...); err != nil {
+		return nil, err
+	}
 	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
 		if isNoSuchMailbox(err) {
 			return nil, fmt.Errorf("folder %q: %w", folder, ErrNotFound)
@@ -563,6 +584,11 @@ func isStatusResponse(err error) bool {
 	return errors.As(err, &imapErr)
 }
 
+// AppendMessage stores a message in a folder and returns the UID the server
+// gave it. A server without UIDPLUS does not say, and then the UID is 0 with
+// a nil error: the message is saved, its UID is unknown. Zero is never a UID,
+// and every call here that takes one refuses it with ErrInvalidUID, so the
+// value cannot be passed on by accident.
 func (c *IMAPClient) AppendMessage(ctx context.Context, folder string, message []byte, flags []string) (uint32, error) {
 	c.logger.Debug("appending message", "folder", folder, "size", len(message))
 
@@ -590,6 +616,28 @@ func (c *IMAPClient) AppendMessage(ctx context.Context, folder string, message [
 		return uint32(data.UID), nil
 	}
 	return 0, nil
+}
+
+// findByMessageID returns the highest UID in folder whose Message-ID header
+// is id, or 0 when there is none. It is how a message that was just appended
+// is found again on a server that did not report its UID.
+func (c *IMAPClient) findByMessageID(folder, id string) (uint32, error) {
+	if _, err := c.client.Select(folder, nil).Wait(); err != nil {
+		return 0, fmt.Errorf("SELECT %s: %w", folder, err)
+	}
+	data, err := c.client.UIDSearch(&imap.SearchCriteria{
+		Header: []imap.SearchCriteriaHeaderField{{Key: "Message-Id", Value: id}},
+	}, nil).Wait()
+	if err != nil {
+		return 0, fmt.Errorf("UID SEARCH Message-Id in %s: %w", folder, err)
+	}
+	var newest uint32
+	for _, uid := range data.AllUIDs() {
+		if uint32(uid) > newest {
+			newest = uint32(uid)
+		}
+	}
+	return newest, nil
 }
 
 func (c *IMAPClient) Search(ctx context.Context, folder string, criteria SearchCriteria) ([]Envelope, error) {
@@ -1000,6 +1048,21 @@ func matchSpecialFolder(folders []Folder, attr string) (string, bool) {
 }
 
 // --- helpers ---
+
+// checkUIDs refuses a UID that cannot name a message. UIDs start at 1, and
+// the wire form of 0 in a UID set is "*", which the server reads as the
+// newest message in the folder. Every call that takes UIDs runs this before
+// it sends anything, so a zero that slipped through a caller (an unset
+// variable, an APPEND that returned no UID) fails instead of acting on
+// somebody's latest mail.
+func checkUIDs(uids ...uint32) error {
+	for _, uid := range uids {
+		if uid == 0 {
+			return fmt.Errorf("UID 0 does not name a message: %w", ErrInvalidUID)
+		}
+	}
+	return nil
+}
 
 func toUIDSet(uids []uint32) imap.UIDSet {
 	imapUIDs := make([]imap.UID, len(uids))

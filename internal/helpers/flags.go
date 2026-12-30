@@ -46,7 +46,9 @@ func ReorderArgs(args []string, knownBoolFlags map[string]bool) []string {
 	return append(flags, positional...)
 }
 
-// ParseUIDs parses one or more UID arguments into uint32 values.
+// ParseUIDs parses one or more UID arguments into uint32 values. Zero is
+// refused along with anything that is not a number: UIDs start at 1, and a 0
+// sent to the server would be read as "the newest message".
 func ParseUIDs(args []string) ([]uint32, error) {
 	if len(args) == 0 {
 		return nil, fmt.Errorf("usage: at least one UID is required")
@@ -56,6 +58,9 @@ func ParseUIDs(args []string) ([]uint32, error) {
 		n, err := strconv.ParseUint(arg, 10, 32)
 		if err != nil {
 			return nil, fmt.Errorf("invalid UID %q: %w", arg, err)
+		}
+		if n == 0 {
+			return nil, fmt.Errorf("usage: UID 0 does not name a message; UIDs start at 1")
 		}
 		uids = append(uids, uint32(n))
 	}

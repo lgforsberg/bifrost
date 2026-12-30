@@ -149,6 +149,11 @@ func BuildForward(account AccountConfig, original *Message, to []Address, body s
 // nothing does this fall back to a folder literally named Archive, creating it
 // if needed. Batch UIDs.
 func Archive(ctx context.Context, imap *IMAPClient, folder string, uids []uint32) error {
+	// Checked here as well as in MoveMessages so that a bad UID does not get
+	// as far as creating the destination folder.
+	if err := checkUIDs(uids...); err != nil {
+		return err
+	}
 	target, err := resolveOrCreate(ctx, imap, "\\Archive", "Archive")
 	if err != nil {
 		return err
@@ -181,6 +186,9 @@ func resolveOrCreate(ctx context.Context, imap *IMAPClient, attr, fallback strin
 // nowhere further to go and are expunged instead, in which case movedTo is
 // empty. Batch UIDs.
 func TrashMessages(ctx context.Context, imap *IMAPClient, folder string, uids []uint32) (movedTo string, err error) {
+	if err := checkUIDs(uids...); err != nil {
+		return "", err
+	}
 	trash, err := resolveOrCreate(ctx, imap, "\\Trash", "Trash")
 	if err != nil {
 		return "", err
@@ -194,7 +202,18 @@ func TrashMessages(ctx context.Context, imap *IMAPClient, folder string, uids []
 
 // SaveDraft composes a message and saves it to the Drafts folder with \Draft flag.
 // Extra keywords (e.g. KeywordPendingApproval) are stored as additional IMAP flags.
+//
+// The UID returned is the draft's. A server without UIDPLUS does not report
+// it on saving, so there the draft is looked up again by its Message-ID. If
+// even that finds nothing the UID is 0 with a nil error, meaning saved but
+// unidentified: a caller replacing an older draft must then leave the older
+// one alone, since it cannot name what replaced it.
 func SaveDraft(ctx context.Context, imap *IMAPClient, opts SendOptions, keywords ...string) (uint32, error) {
+	// Pinned before composing so the draft can be found again by it.
+	if opts.MessageID == "" {
+		opts.MessageID = messageIDFor(opts.From.Address)
+	}
+
 	// A stored draft keeps the Bcc header so the server-side copy records the
 	// full recipient list.
 	composed, err := composeMessage(opts, true)
@@ -214,8 +233,17 @@ func SaveDraft(ctx context.Context, imap *IMAPClient, opts SendOptions, keywords
 	if err != nil {
 		return 0, fmt.Errorf("saving draft: %w", err)
 	}
+	if uid != 0 {
+		return uid, nil
+	}
 
-	return uid, nil
+	// The draft is saved; failing to find it is not a failure to save it.
+	found, err := imap.findByMessageID(draftsFolder, opts.MessageID)
+	if err != nil {
+		imap.logger.Debug("looking up the saved draft", "folder", draftsFolder, "error", err)
+		return 0, nil
+	}
+	return found, nil
 }
 
 // SendDraft fetches a draft, delivers it, removes from Drafts, and saves to

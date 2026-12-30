@@ -234,7 +234,7 @@ Without `--json`, errors print to stderr as `error: <message>`.
 | `PENDING_APPROVAL` | Draft is still tagged `$PendingApproval` |
 | `UNSUPPORTED` | The server lacks an extension the operation needs to be safe; nothing was changed |
 | `CONFIG_ERROR` | Invalid or missing configuration |
-| `USAGE_ERROR` | Bad command-line usage (exit code 2) |
+| `USAGE_ERROR` | Bad command-line usage, including a UID of `0`, which names no message (exit code 2) |
 | `INTERRUPTED` | Aborted by SIGINT before completing |
 | `UNKNOWN` | Unclassified operational error |
 
@@ -541,7 +541,7 @@ bifrost draft approve <uid>
 bifrost draft delete [--permanent] <uid>
 ```
 
-`save` returns the server-assigned UID (via UIDPLUS). `--approval` tags the draft with the `$PendingApproval` IMAP keyword.
+`save` returns the draft's UID. A server without UIDPLUS does not report it, so there the draft is looked up again by its Message-ID; if that finds nothing either, `uid` is `null` and a `warnings` entry says so. It is never `0`. `--approval` tags the draft with the `$PendingApproval` IMAP keyword.
 
 **Revising a draft.** `update` takes the same options as `save` plus the UID of the draft to replace:
 
@@ -550,7 +550,7 @@ uid=$(bifrost --json draft save --to bob@example.com --subject "Q3" --body "Roug
 uid=$(bifrost --json draft update --to bob@example.com --subject "Q3" --body "Polished" "$uid" | jq -r .uid)
 ```
 
-IMAP cannot alter a stored message, so this appends the revision and deletes what it replaced. The draft therefore gets a **new UID**, which the result reports alongside the old one as `{"status": "updated", "uid": 44, "previousUid": 43}`. Loop on the returned UID, as above, rather than reusing the original.
+IMAP cannot alter a stored message, so this appends the revision and deletes what it replaced. The draft therefore gets a **new UID**, which the result reports alongside the old one as `{"status": "updated", "uid": 44, "previousUid": 43}`. Loop on the returned UID, as above, rather than reusing the original. If the revision cannot be identified (`uid` is `null`), the draft it was meant to replace is left in place and a warning says so.
 
 The replacement is wholesale: what you do not pass is not carried over from the old draft. A draft awaiting approval stays that way, so a revision cannot walk out of the queue the original was put in.
 

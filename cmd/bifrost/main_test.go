@@ -67,6 +67,11 @@ func TestClassifyError(t *testing.T) {
 			wantCode: "UNSUPPORTED",
 			wantExit: 1,
 		},
+		"a UID that names nothing": {
+			err:      fmt.Errorf("deleting: %w", mail.ErrInvalidUID),
+			wantCode: "USAGE_ERROR",
+			wantExit: 2,
+		},
 		"usage exits 2": {
 			err:      errors.New("usage: read <uid>"),
 			wantCode: "USAGE_ERROR",

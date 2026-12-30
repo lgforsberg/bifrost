@@ -42,6 +42,10 @@ type Hooks struct {
 	// message got, which is what a server without UIDPLUS does.
 	OmitAppendUID bool
 
+	// RefuseSearch fails every SEARCH, for the client that has to cope
+	// with not being able to look a message up.
+	RefuseSearch bool
+
 	// AppendLimit, when not zero, is the largest message APPEND accepts. A
 	// larger one is refused before the server asks for its bytes.
 	AppendLimit uint32
@@ -179,6 +183,13 @@ func (s *hookedSession) Append(mailbox string, r imap.LiteralReader, options *im
 		return nil, nil
 	}
 	return data, err
+}
+
+func (s *hookedSession) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria, options *imap.SearchOptions) (*imap.SearchData, error) {
+	if s.hooks.RefuseSearch {
+		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Text: "Search is not available"}
+	}
+	return s.UserSession.Search(kind, criteria, options)
 }
 
 // AppendLimit makes the session an imapserver.SessionAppendLimit. Without the

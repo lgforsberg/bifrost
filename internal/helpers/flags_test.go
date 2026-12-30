@@ -18,6 +18,9 @@ func TestParseUIDs(t *testing.T) {
 		{[]string{"-1"}, nil, true},
 		{[]string{"42", "bad"}, nil, true},
 		{[]string{}, nil, true},
+		{[]string{"0"}, nil, true},
+		{[]string{"42", "0"}, nil, true},
+		{[]string{"00"}, nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%v", tt.args), func(t *testing.T) {
