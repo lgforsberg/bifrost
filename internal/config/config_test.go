@@ -426,6 +426,63 @@ func TestAccountByAddress_PlusTagNormalized(t *testing.T) {
 	}
 }
 
+// Two accounts that differ only in their plus tag are different accounts.
+// Asking for one by its full address must give that one, whichever is listed
+// first, and never the other because the tags were stripped before comparing.
+func TestAccountByAddress_PlusTaggedAccountsAreDistinct(t *testing.T) {
+	const one, two = "team+one@example.org", "team+two@example.org"
+	entry := func(addr string) string {
+		return `{"address": "` + addr + `", "imap": {"host": "h"}, "smtp": {"host": "h"}, "password": "s"}`
+	}
+
+	for _, order := range [][]string{{one, two}, {two, one}} {
+		cfg, err := Load(writeConfig(t, `{"accounts": [`+entry(order[0])+`, `+entry(order[1])+`]}`))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+
+		for _, want := range []string{one, two} {
+			acct, err := AccountByAddress(cfg, want)
+			if err != nil {
+				t.Errorf("listed %v: AccountByAddress(%q): %v", order, want, err)
+				continue
+			}
+			if acct.Address != want {
+				t.Errorf("listed %v: AccountByAddress(%q) = %q", order, want, acct.Address)
+			}
+		}
+
+		// The address without a tag fits both equally well. Picking the first
+		// would make the answer depend on the order of the file.
+		for _, vague := range []string{"team@example.org", "team+three@example.org"} {
+			_, err := AccountByAddress(cfg, vague)
+			if !errors.Is(err, mail.ErrInvalidConfig) {
+				t.Errorf("listed %v: AccountByAddress(%q) error = %v, want an ambiguity error", order, vague, err)
+			}
+		}
+	}
+}
+
+// A full address that matches one account exactly wins over a longer address
+// that merely contains it.
+func TestAccountByAddress_ExactBeatsPartial(t *testing.T) {
+	path := writeConfig(t, `{
+		"accounts": [
+			{"address": "ann@example.org", "imap": {"host": "h"}, "smtp": {"host": "h"}, "password": "s"},
+			{"address": "joann@example.org", "imap": {"host": "h"}, "smtp": {"host": "h"}, "password": "s"}
+		]
+	}`)
+	cfg, _ := Load(path)
+
+	acct, err := AccountByAddress(cfg, "ANN@example.org")
+	if err != nil {
+		t.Fatalf("AccountByAddress: %v", err)
+	}
+	if acct.Address != "ann@example.org" {
+		t.Errorf("got %q", acct.Address)
+	}
+}
+
 // --- Default account ---
 
 func TestDefaultAccount_MarkedDefault(t *testing.T) {

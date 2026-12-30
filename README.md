@@ -618,11 +618,13 @@ On `reply` and `forward` the quoted original is added to both halves, the HTML o
 
 ### Multi-account
 
-Accounts are resolved by `--account`:
+Accounts are resolved by `--account`, trying each reading in turn and stopping at the first that matches anything:
 
-1. Exact match (case-insensitive, plus-tag normalized): `--account you@example.com`
-2. Partial match (substring): `--account alice` → `alice@example.com`
-3. Ambiguity detection: multiple matches return an error listing them
+1. The address as written (case-insensitive): `--account you@example.com`
+2. The address with plus tags ignored: `--account you+work@example.com` → `you@example.com`
+3. Partial match (substring): `--account alice` → `alice@example.com`
+
+A reading that fits more than one account is an error listing them, never a pick of whichever comes first in the file. Two accounts that differ only in their tag, `team+one@` and `team+two@`, are each selected by their full address, and `team@` on its own is ambiguous.
 
 Without `--account`, the account marked `"default": true` is used, falling back to the first account.
 

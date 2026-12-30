@@ -178,29 +178,42 @@ func DefaultAccount(cfg *Config) (*mail.AccountConfig, error) {
 	return &cfg.Accounts[0], nil
 }
 
+// AccountByAddress finds the account an address or a fragment of one refers
+// to. It tries three readings, from the strictest down, and takes the first
+// that matches anything:
+//
+//  1. the address as written, ignoring case;
+//  2. the address with any plus tag removed from both sides;
+//  3. the text as a fragment of an address.
+//
+// A reading that fits more than one account is refused as ambiguous rather
+// than settled by the order of the config file. So two accounts that differ
+// only in their tag are each reachable by their full address, and neither is
+// what the untagged address means.
 func AccountByAddress(cfg *Config, addr string) (*mail.AccountConfig, error) {
+	literal := strings.ToLower(strings.TrimSpace(addr))
 	normalized := mail.NormalizeAddressLower(addr)
-	addrLower := strings.ToLower(addr)
 
-	// Exact match (case-insensitive, plus-tag normalized)
-	for i := range cfg.Accounts {
-		if mail.NormalizeAddressLower(cfg.Accounts[i].Address) == normalized {
-			return &cfg.Accounts[i], nil
-		}
+	readings := []func(account string) bool{
+		func(account string) bool { return strings.ToLower(strings.TrimSpace(account)) == literal },
+		func(account string) bool { return mail.NormalizeAddressLower(account) == normalized },
+		func(account string) bool { return strings.Contains(strings.ToLower(account), literal) },
 	}
 
-	// Substring match (case-insensitive) — matches on local part or full address
-	var matches []*mail.AccountConfig
-	for i := range cfg.Accounts {
-		acctLower := strings.ToLower(cfg.Accounts[i].Address)
-		if strings.Contains(acctLower, addrLower) {
-			matches = append(matches, &cfg.Accounts[i])
+	for _, fits := range readings {
+		var matches []*mail.AccountConfig
+		for i := range cfg.Accounts {
+			if fits(cfg.Accounts[i].Address) {
+				matches = append(matches, &cfg.Accounts[i])
+			}
 		}
-	}
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-	if len(matches) > 1 {
+		switch len(matches) {
+		case 0:
+			continue
+		case 1:
+			return matches[0], nil
+		}
+
 		names := make([]string, len(matches))
 		for i, m := range matches {
 			names[i] = m.Address
