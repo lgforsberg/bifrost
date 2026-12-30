@@ -109,6 +109,8 @@ type Message struct {
 }
 ```
 
+`Folder` is the mailbox the message was fetched from, the same as `Envelope.Folder`. A UID names a message only inside one mailbox, so keep the two together.
+
 ### Folder
 
 IMAP folder metadata.
@@ -282,13 +284,30 @@ Server-side IMAP SEARCH. Supports text fields, date ranges, flags, and IMAP keyw
 
 ```go
 func (c *IMAPClient) FetchThread(ctx context.Context, folders []string, uid uint32) ([]Message, error)
+func (c *IMAPClient) FetchThreadWithOptions(ctx context.Context, folders []string, uid uint32, opts ThreadOptions) (Thread, error)
+
+type Thread struct {
+    Messages []Message `json:"messages"`
+    Warnings []string  `json:"warnings,omitempty"`
+}
+
+type ThreadOptions struct {
+    MaxMessages        int   // default DefaultThreadMessages (200)
+    MaxSearches        int   // default DefaultThreadSearches (2000)
+    MaxBytes           int64 // default DefaultThreadBytes (256 MiB)
+    DropAttachmentData bool  // keep each attachment's name, type and size, not its bytes
+}
 ```
 
-Reconstructs a conversation by following `In-Reply-To` and `References` headers across multiple folders. Returns messages sorted chronologically, each tagged with the folder it was found in.
+Reconstructs a conversation by following `In-Reply-To` and `References` headers across multiple folders. Returns messages sorted chronologically, each tagged with the folder it was found in. The message at `uid` is looked up in `folders[0]`. With no folders it looks in `INBOX` and the account's Sent folder, found the way `FindSpecialFolder` finds it.
 
-Expansion is iterative: identifiers found on one message become search terms for the next round, so a chain holds together even where a client truncated `References` and each message names only its parent. An identifier is searched for once, so the walk terminates on its own; the round and message caps are backstops against a reference loop or a mailing list.
+Expansion is iterative: identifiers found on one message become search terms for the next round, so a chain holds together even where a client truncated `References` and each message names only its parent. An identifier is searched for once, so the walk terminates on its own. IMAP's header search matches substrings, so what it returns are candidates: a message is a member only when one of its own identifiers is the one searched for, whole.
 
 Discovery reads envelopes and the `References` header, never a body. Full messages are fetched once each, only for confirmed members.
+
+The work is bounded by `ThreadOptions`, and by two fixed limits: 16 rounds, and the first 10 and last 40 of the identifiers one message refers to. Whatever a bound or a failure kept out is said in `Thread.Warnings`: a folder that could not be selected or searched, a limit that was reached, a member that could not be read or that did not fit in `MaxBytes`. A thread with no warnings is everything that could be found. A cancelled context is an error, not a short thread.
+
+`FetchThread` is `FetchThreadWithOptions` with the default limits. It returns the messages alone and logs the warnings at `Warn`, so a caller that acts on what a thread does not contain should use `FetchThreadWithOptions` and read them.
 
 ### Flag Operations
 
@@ -343,9 +362,9 @@ func (c *IMAPClient) FindSpecialFolder(ctx context.Context, attr string) (string
 func (c *IMAPClient) DraftsFolder(ctx context.Context) (string, error)
 ```
 
-`FindSpecialFolder` looks up server-advertised special-use folders by attribute (e.g. `\\Archive`, `\\Sent`, `\\Drafts`, `\\Trash`). What the server advertises wins; conventional English names are only tried when it advertises nothing, since they are wrong on a localized account.
+`FindSpecialFolder` looks up server-advertised special-use folders by attribute (e.g. `\\Archive`, `\\Sent`, `\\Drafts`, `\\Trash`). What the server advertises wins; conventional English names are only tried when it advertises nothing, since they are wrong on a localized account. They are tried at the top level, directly under the inbox (`INBOX.Trash`), and under the prefix of the personal namespace the server reports.
 
-`DraftsFolder` names the folder drafts are kept in: the override, else what the server advertises or lists under a conventional name, else `Drafts` for a server that has none yet. A LIST that fails is returned as an error and never answered with a guess, because on an account whose drafts are in `Utkast` a folder called `Drafts` can be an unrelated one holding other messages under the same UIDs. `SaveDraft`, `TrashMessages` and `Archive` follow the same rule for the folder they file in. Look the folder up once and use that name for everything done to one draft.
+`DraftsFolder` names the folder drafts are kept in: the override, else what the server advertises or lists under a conventional name, else `Drafts` for a server that has none yet, with the personal namespace's prefix in front on a server that has one (`INBOX.Drafts`). A LIST that fails is returned as an error and never answered with a guess, because on an account whose drafts are in `Utkast` a folder called `Drafts` can be an unrelated one holding other messages under the same UIDs. `SaveDraft`, `TrashMessages` and `Archive` follow the same rule for the folder they file in. Look the folder up once and use that name for everything done to one draft.
 
 ---
 

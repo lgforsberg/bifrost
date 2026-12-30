@@ -6,6 +6,108 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.28.0] - 2026-12-30
+
+A release about threads, search order and a set of smaller safeguards. Library
+callers should read the Changed section: search results come back in a
+different order, a cancelled context now stops a call, and a thread followed
+with no folders named looks in a different place.
+
+### Fixed
+
+- `thread` follows a conversation by whole identifiers. The server's header
+  search matches substrings, and every match was taken as a member, so a
+  message called `a@example.org` brought in the thread around
+  `ba@example.org`, attachments and all.
+- `thread` says when it may be incomplete. A folder that could not be
+  searched, a search that failed, a limit that was reached and an interrupt
+  all used to produce a shorter thread and nothing else. Each is now a
+  `warning: thread may be incomplete: …` line on stderr, and an interrupt is
+  an error. The work of following a thread is bounded: 200 messages, 2000
+  searches, 256 MiB of message source, and the first 10 and last 40 of the
+  identifiers one message refers to.
+- `search` returns the newest matches first, by date, whether it searches one
+  folder or several. One folder came back highest UID first and several came
+  back oldest first, and `--limit` was applied to UIDs before any date was
+  known, so a message that had been moved or imported could push newer mail
+  out of the result.
+- Two calls on one `IMAPClient` from different goroutines cannot interleave.
+  A connection has one selected mailbox, and the second call's `SELECT` could
+  land between the first call's `SELECT` and its `STORE` or `EXPUNGE`, which
+  then acted on the same UIDs in another folder.
+- A call whose context has ended does nothing. The methods of `IMAPClient`
+  took a context and most never looked at it, so a call made after
+  cancellation, a delete included, was carried out in full.
+- Output for reading on a terminal shows control characters and does not send
+  them. Without `--json`, subjects, names, attachment filenames and bodies
+  were printed as received, so an escape sequence or a line break in a
+  message could change what the rest of the output appeared to say. Table
+  columns are also aligned by characters, not bytes.
+- `--verbose` logs how many recipients a message had, not who they were. The
+  log named every recipient, blind copies included.
+- An error from a failing token command no longer repeats what the command
+  wrote to stderr, which can contain a credential. `--verbose` shows it.
+- A token command is stopped at its deadline even when it has started another
+  program. The wait went on until that program closed the command's output,
+  however long it ran.
+- `--timeout` applies to the token command. It changed the network timeout
+  and left the command with the deadline from the config file.
+- `delete`, `archive` and the draft commands find `Trash`, `Archive` and
+  `Drafts` on a server that keeps every folder under the inbox
+  (`INBOX.Trash`) and marks none of them. They looked at the top level only,
+  found nothing, and created a second folder beside the inbox. A folder that
+  does have to be created is created under the prefix the server uses.
+- `thread` with no `--folders` looks in the account's Sent folder under its
+  real name. It looked in a folder literally called `Sent`, so on an account
+  with `Sent Items` or `Skickat` it searched the inbox alone.
+- A message read with `FetchMessage` says which folder it is in. `Folder` on
+  the message was always empty, in Go and in JSON, while the envelope inside
+  it had the name.
+
+### Added
+
+- `thread --with-warnings` returns `{"messages": [...], "warnings": [...]}`,
+  for a caller that needs to know whether the thread is whole.
+- `(*mail.IMAPClient).FetchThreadWithOptions`, with `mail.ThreadOptions`
+  (`MaxMessages`, `MaxSearches`, `MaxBytes`, `DropAttachmentData`) and
+  `mail.Thread` (`Messages`, `Warnings`), and the defaults
+  `mail.DefaultThreadMessages`, `mail.DefaultThreadSearches` and
+  `mail.DefaultThreadBytes`.
+- `(*mail.IMAPClient).MessageSize` returns the size the server reports for a
+  message, without reading it or marking it read. It is the question to ask
+  before fetching a message that may be too large to hold in memory.
+
+### Changed
+
+For callers of package `mail`:
+
+- `Search`, `SearchPage` and `SearchFoldersPage` return results newest first
+  by date: the `Date` header, or the arrival time for a message without one.
+  `Limit` keeps the newest of everything that matched. When more matched than
+  the limit, the date of every match is read first, one extra `FETCH` of a
+  header field per thousand matches. In a search of several folders a message
+  with no `Date` header sorts last.
+- Every method of `IMAPClient` returns the context's error, and sends
+  nothing, when its context is already done. A method that changes mail in
+  several steps looks again before each step, apart from between marking
+  messages `\Deleted` and expunging them. A context that ends while a command
+  is in flight does not interrupt it; the account's `Timeout` and the context
+  given to `Connect` do that, as before.
+- Methods of one `IMAPClient` called from several goroutines run one after
+  another. A client is still meant for one piece of work at a time.
+- `FetchThread` returns an error when its context is cancelled, matches
+  identifiers exactly, works within the default limits, and logs what may be
+  missing at `Warn`. With no folders named, it and `FetchThreadWithOptions`
+  look in `INBOX` and the folder `FindSpecialFolder` gives for `\Sent`.
+- `FindSpecialFolder` also finds a conventional name directly under the inbox
+  or under the server's personal namespace prefix. `DraftsFolder`,
+  `SaveDraft`, `TrashMessages` and `Archive` name and create a missing folder
+  under that prefix. On a server with no such prefix nothing changes.
+- `SmtpDeliver` logs the number of recipients at `Debug`, not their
+  addresses.
+- A failed `UID EXPUNGE` says that the messages are marked `\Deleted` and
+  were not removed.
+
 ## [1.27.0] - 2026-12-30
 
 A release about sending what was written and holding what was meant to wait.
@@ -762,7 +864,8 @@ Initial public release of Bifrost as a standalone repository.
 - Documentation: `README.md`, `mail/README.md`, `docs/ARCHITECTURE.md`,
   `CONTRIBUTING.md`, and `AGENTS.md`.
 
-[Unreleased]: https://github.com/lgforsberg/bifrost/compare/v1.27.0...HEAD
+[Unreleased]: https://github.com/lgforsberg/bifrost/compare/v1.28.0...HEAD
+[1.28.0]: https://github.com/lgforsberg/bifrost/compare/v1.27.0...v1.28.0
 [1.27.0]: https://github.com/lgforsberg/bifrost/compare/v1.26.0...v1.27.0
 [1.26.0]: https://github.com/lgforsberg/bifrost/compare/v1.25.1...v1.26.0
 [1.25.1]: https://github.com/lgforsberg/bifrost/compare/v1.25.0...v1.25.1

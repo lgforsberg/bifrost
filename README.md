@@ -103,9 +103,9 @@ Run `bifrost config init` to generate a template.
 | `archiveFolder` | `""` | Override Archive folder name (auto-detected via IMAP if empty) |
 | `timeout` | `""` | Bound on any single network wait, as a duration such as `"10s"` |
 
-Leave the folder overrides empty unless you need them. Bifrost otherwise asks the server which folder is which, via the IMAP special-use attributes, which is correct on localized and renamed accounts too.
+Leave the folder overrides empty unless you need them. Bifrost otherwise asks the server which folder is which, via the IMAP special-use attributes, which is correct on localized and renamed accounts too. On a server that marks none, it looks for the conventional English names (`Trash`, `Sent`, `Drafts`, `Archive`, `Junk` and a few variants): at the top level, directly under the inbox (`INBOX.Trash`), and under the personal namespace the server reports.
 
-An override wins over the server's answer. Commands that file mail somewhere (`archive`, `delete`, `draft save`) create the folder if it is missing, just as they do with the conventional name, so an account can be configured before the folders exist. Filing the copy in Sent is the exception: it creates nothing, and a missing folder is reported as a warning on an otherwise successful send.
+An override wins over the server's answer. Commands that file mail somewhere (`archive`, `delete`, `draft save`) create the folder if it is missing, just as they do with the conventional name, so an account can be configured before the folders exist. A conventional name is created where the server keeps folders, which on some servers is under the inbox (`INBOX.Trash`); an override is used exactly as written. Filing the copy in Sent is the exception: it creates nothing, and a missing folder is reported as a warning on an otherwise successful send.
 
 **Account fields:**
 
@@ -166,9 +166,9 @@ The contract for the command is deliberately narrow:
 |------|-----|
 | Given as an argv array, never a shell string | No quoting rules to get wrong, and no shell interpretation of a config value |
 | Prints the access token alone on stdout | Surrounding whitespace is trimmed; a second line is an error rather than a credential |
-| Exits non-zero to fail | Its stderr is quoted back in Bifrost's error, so the helper can explain itself |
+| Exits non-zero to fail | Bifrost reports how it ended. What it wrote to stderr is shown with `--verbose` and is otherwise kept out of the error, since a helper's diagnostics can contain a credential |
 | Gets no stdin, and must not prompt | Bifrost never blocks on input, and its own stdin may be a message body being piped in |
-| Must finish inside the account's `timeout`, or 30 seconds | A helper that waits would hang the command with nothing coming to unblock it |
+| Must finish inside the account's `timeout` or `--timeout`, or 30 seconds | A helper that waits would hang the command with nothing coming to unblock it. It is stopped at the deadline, and anything it started that still holds its output is given two more seconds |
 
 The first element is tilde-expanded, so `~/.bifrost/gmail-token` works.
 
@@ -176,7 +176,7 @@ The first element is tilde-expanded, so `~/.bifrost/gmail-token` works.
 
 **Scopes** are the usual reason a token is refused. Gmail wants `https://mail.google.com/`; the narrower `gmail.send` scope is not enough for IMAP. Microsoft 365 wants `https://outlook.office.com/IMAP.AccessAsUser.All` and `https://outlook.office.com/SMTP.Send`.
 
-Errors here try to point at the right thing, because the failures look alike and are fixed in different places. A server that never offered the mechanism says so and lists what it does offer. A helper that fails is reported as a helper failure, with its own message, not as a bad credential. And when a token is refused, the server's explanation is quoted, which is normally where the missing scope is named:
+Errors here try to point at the right thing, because the failures look alike and are fixed in different places. A server that never offered the mechanism says so and lists what it does offer. A helper that fails is reported as a helper failure, not as a bad credential, and `--verbose` shows what it printed. And when a token is refused, the server's explanation is quoted, which is normally where the missing scope is named:
 
 ```
 login as you@gmail.com: NO ... (server said: {"status":"400","schemes":"Bearer","scope":"https://mail.google.com/"}): authentication failed
@@ -196,9 +196,9 @@ bifrost [global options] <command> [command options] [arguments]
 |------|-------------|
 | `--account NAME` | Use a specific account (case-insensitive partial match) |
 | `--json` | All output as JSON to stdout (camelCase fields) |
-| `--verbose` | Debug logging to stderr |
+| `--verbose` | Debug logging to stderr, and what a failing token command printed. The log counts a message's recipients and does not name them |
 | `--config PATH` | Config file path (default: `~/.bifrost/config.json`, env: `BIFROST_CONFIG`) |
-| `--timeout DURATION` | Bound on any single network wait, e.g. `10s`; overrides the config |
+| `--timeout DURATION` | Bound on any single network wait, and on the token command, e.g. `10s`; overrides the config |
 
 `--flag value` and `--flag=value` are both accepted, with one dash or two. A flag that takes a value and is given none, or given an empty one, is a usage error rather than a silent fallback to the default: `--account "$ACCT"` with the variable unset stops rather than sending from whichever account happens to be first.
 
@@ -223,6 +223,8 @@ With `--json`, errors are returned as structured JSON to stdout:
 ```
 
 Without `--json`, errors print to stderr as `error: <message>`.
+
+Output without `--json` is for reading on a terminal, and a terminal obeys control characters. A subject, a name, an attachment's filename and a body are written by whoever sent the mail, so in that output every control character in them is replaced by a visible stand-in (`␛` for escape, `␊` for a line break inside a subject). A body keeps its line breaks and tabs. `--json` escapes them as JSON does, and `read --raw` writes the message's bytes untouched.
 
 | Code | Meaning |
 |------|---------|
@@ -417,12 +419,22 @@ The wrapper is opt-in because the bare array is what every existing script reads
 #### `thread` — View conversation thread
 
 ```
-bifrost thread [--folders FOLDER1,FOLDER2,...] [--with-attachment-data] <uid>
+bifrost thread [--folders FOLDER1,FOLDER2,...] [--with-warnings] [--with-attachment-data] <uid>
 ```
 
-Reconstructs a conversation by following `References`/`In-Reply-To` across the given folders (default `INBOX,Sent`). JSON output is chronological, each message tagged with its `folder`. Attachment bytes are excluded by default, as in `read`.
+Reconstructs a conversation by following `References`/`In-Reply-To` across the given folders. With no `--folders` it looks in `INBOX` and the account's Sent folder, whatever that is called: the `sentFolder` override, the folder the server marks, or a conventional name. The UID is looked up in the first folder. JSON output is chronological, each message tagged with its `folder`. Attachment bytes are excluded by default, as in `read`.
 
-Following is iterative: identifiers found on one message are searched for in turn, so a conversation holds together even where a client has truncated `References` and each message names only its immediate parent. A thread is capped at 200 messages, which a mailing list can otherwise exceed.
+Following is iterative: identifiers found on one message are searched for in turn, so a conversation holds together even where a client has truncated `References` and each message names only its immediate parent. A message belongs when one of its identifiers is the one searched for, whole: `a@example.org` does not bring in the thread around `ba@example.org`.
+
+The work is bounded: 200 messages, 2000 searches, 256 MiB of message source, and the first 10 and last 40 of the identifiers any one message refers to. When a bound is reached, or a folder cannot be searched, the thread may be missing messages, and `thread` says so: a line `warning: thread may be incomplete: …` on stderr for each reason, in both output modes. A thread with no warning is everything that could be found. An interrupted `thread` is an error, never a short thread.
+
+To have the reasons in the result, pass `--with-warnings`. The JSON is then an object with `messages` and `warnings`, where `warnings` is `[]` for a complete thread:
+
+```json
+{"messages": [...], "warnings": ["folder \"Sent\" could not be searched: ..."]}
+```
+
+Check it before acting on what a thread does not contain, such as concluding that nobody replied.
 
 #### `send` — Compose and send
 
