@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `reply --draft` saves a threaded reply in Drafts without sending, using the
+  original message's recipients, quoting and reference chain. `draft update`
+  preserves reply headers when replacing a draft.
+
 ## [1.28.0] - 2026-12-30
 
 A release about threads, search order and a set of smaller safeguards. Library
